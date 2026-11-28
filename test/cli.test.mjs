@@ -13,9 +13,9 @@ test('--version 打印 package.json 版本', () => {
   assert.equal(out.trim(), pkg.version);
 });
 
-test('--help 列出 login/search/detail/filter/export/mcp/setup/doctor', () => {
+test('--help 列出 login/search/market/detail/filter/export/mcp/setup/doctor', () => {
   const out = execFileSync(process.execPath, ['src/cli.mjs', '--help'], { encoding: 'utf8' });
-  for (const cmd of ['login', 'search', 'detail', 'filter', 'export', 'mcp', 'setup', 'doctor']) {
+  for (const cmd of ['login', 'search', 'market', 'detail', 'filter', 'export', 'mcp', 'setup', 'doctor']) {
     assert.match(out, new RegExp(cmd));
   }
 });
@@ -51,7 +51,7 @@ test('filter 与 export 支持 --input / --evaluation 与 --json', async () => {
   writeFileSync(
     jobsFile,
     JSON.stringify([
-      { id: 'j1', title: '产品经理', company: '示例公司', salary: '15-20K', city: '杭州', url: 'https://www.zhipin.com/job_detail/j1.html' },
+      { id: 'j1', title: '产品经理', company: '示例公司', salary: '15-20K', city: '杭州', url: '[https://www.zhipin.com/job_detail/j1.html](https://www.zhipin.com/job_detail/j1.html)' },
     ]),
   );
   writeFileSync(
@@ -79,6 +79,33 @@ test('filter 与 export 支持 --input / --evaluation 与 --json', async () => {
   assert.match(exportOut, /report\.md/);
   const md = readFileSync(join(outDir, 'report.md'), 'utf8');
   assert.match(md, /4\.5 · 高度匹配/);
+});
+
+test('market 命令支持 Markdown 与 --json 离线统计', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'bj-mkt-'));
+  const jobsFile = join(home, 'search.json');
+  writeFileSync(
+    jobsFile,
+    JSON.stringify([
+      { id: 'j1', title: '产品经理', salaryRaw: '15-20K', searchCity: '杭州', searchQuery: '产品经理', exp: '3-5年', degree: '本科', bossOnline: true },
+    ]),
+  );
+
+  let mdOut = '';
+  assert.equal(
+    await main(['market', '--input', jobsFile], { stdout: (s) => { mdOut += s; }, stderr: () => {} }),
+    0,
+  );
+  assert.match(mdOut, /15K-20K/);
+
+  let jsonOut = '';
+  assert.equal(
+    await main(['market', '--input', jobsFile, '--json'], { stdout: (s) => { jsonOut += s; }, stderr: () => {} }),
+    0,
+  );
+  const parsed = JSON.parse(jsonOut);
+  assert.equal(parsed.total, 1);
+  assert.equal(parsed.groups[0].salary.minMedian, 15000);
 });
 
 test('detail 缺少参数时提示 --input 与 --limit 用法', async () => {

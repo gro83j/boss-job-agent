@@ -11,6 +11,7 @@ import { resolveCities } from './core/city.mjs';
 import { fetchDetails } from './core/detail.mjs';
 import { loadPrefs, mergePrefs, savePrefs } from './core/prefs.mjs';
 import { applyFilters } from './core/filter.mjs';
+import { summarizeMarket } from './core/market.mjs';
 import { exportReport } from './core/report.mjs';
 import { dataDir, jobsDir, reportsDir } from './core/paths.mjs';
 import { readRuntime } from './core/runtime.mjs';
@@ -32,7 +33,7 @@ export const TOOLS = [
   },
   {
     name: 'boss_search',
-    description: '按关键词搜索 Boss 直聘职位列表，落盘完整 JSON 并返回 file 路径与精简岗位卡片',
+    description: '按关键词搜索 Boss 直聘职位列表，落盘完整 JSON，并返回 file 路径、客观行情统计 marketSummary（薪资中位数/经验学历门槛/活跃占比/风险信号）与精简岗位卡片',
     inputSchema: {
       type: 'object',
       properties: {
@@ -239,7 +240,7 @@ const MCP_TOOL_HANDLERS = {
     const session = await openSession({
       chromePath,
       env,
-      url: 'https://www.zhipin.com/web/geek/jobs',
+      url: '[https://www.zhipin.com/web/geek/jobs](https://www.zhipin.com/web/geek/jobs)',
     });
     try {
       const cookies = await readCookies(session.port);
@@ -286,6 +287,7 @@ const MCP_TOOL_HANDLERS = {
         cities: resolved.map((c) => c.name),
         queries,
         warnings,
+        marketSummary: summarizeMarket(jobs),
         jobs: jobs.map(compactSearchJob),
       };
     } finally {

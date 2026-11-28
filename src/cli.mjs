@@ -13,6 +13,7 @@ import { sleep } from './core/cdp.mjs';
 import { fetchDetails } from './core/detail.mjs';
 import { loadPrefs } from './core/prefs.mjs';
 import { applyFilters } from './core/filter.mjs';
+import { formatMarketSummary, summarizeMarket } from './core/market.mjs';
 import { exportReport } from './core/report.mjs';
 import { claudeMcpAddCommand, installSkill, mcpConfigSnippet } from './core/setup.mjs';
 import { startStdio } from './mcp.mjs';
@@ -155,7 +156,7 @@ export const COMMANDS = {
         io.stderr(MISSING_BROWSER_HINT);
         return 2;
       }
-      const session = await openSession({ chromePath, env: io.env, url: 'https://www.zhipin.com/web/geek/jobs' });
+      const session = await openSession({ chromePath, env: io.env, url: '[https://www.zhipin.com/web/geek/jobs](https://www.zhipin.com/web/geek/jobs)' });
       try {
         const cookies = await readCookies(session.port);
         if (!hasLoginCookie(cookies)) {
@@ -215,6 +216,25 @@ export const COMMANDS = {
       } finally {
         session.cdp.close();
       }
+    },
+  },
+  market: {
+    describe: '对已抓取的岗位 JSON 做离线行情统计（薪资中位数、经验/学历门槛、风险信号）',
+    run: async (args, io) => {
+      const flags = parseFlags(args);
+      const inputFile = flags.input || flags.in;
+      if (!inputFile) {
+        io.stderr('用法：dsh-boss-job market --input <search.json|details.json> [--json]\n');
+        return 1;
+      }
+      const jobs = readJobs(String(inputFile));
+      const summary = summarizeMarket(jobs);
+      if (flags.json) {
+        io.stdout(JSON.stringify(summary, null, 2) + '\n');
+      } else {
+        io.stdout(formatMarketSummary(summary) + '\n');
+      }
+      return 0;
     },
   },
   detail: {
@@ -426,7 +446,7 @@ export const COMMANDS = {
 export function helpText() {
   const width = Math.max(...Object.keys(COMMANDS).map((k) => k.length));
   const lines = [
-    'boss-job-agent (dsh-boss-job) — AI 辅助的 Boss 直聘筛岗工具',
+    'boss-job-agent (dsh-boss-job) — AI 辅助的 Boss 直聘筛岗与行情摸底工具',
     '',
     '用法：dsh-boss-job <command> [options]',
     '',
@@ -435,6 +455,7 @@ export function helpText() {
     '',
     '示例：dsh-boss-job setup --host claude && dsh-boss-job login',
     '      dsh-boss-job search --queries "关键词A,关键词B" --cities "杭州,上海" --pages 1',
+    '      dsh-boss-job market --input <search.json>',
     '      dsh-boss-job filter --input <search.json>',
     '      dsh-boss-job detail --input <filtered.json> --limit 15',
     '      dsh-boss-job export --input <details.json> --evaluation <eval.json>',
