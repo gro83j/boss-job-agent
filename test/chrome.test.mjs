@@ -25,6 +25,19 @@ test('pickPort 范围内全占用时回退随机高位端口', async () => {
   assert.ok(port >= 10000 && port <= 60000);
 });
 
+test('pickPort 优先使用 preferredPort（BOSS_JOB_PORT），被占用时明确报错', async () => {
+  const port = await pickPort({ preferredPort: '9555', probe: async (p) => p === 9555 });
+  assert.equal(port, 9555);
+  await assert.rejects(
+    pickPort({ preferredPort: '9555', probe: async () => false }),
+    /BOSS_JOB_PORT=9555 已被占用/,
+  );
+  await assert.rejects(
+    pickPort({ preferredPort: '80', probe: async () => true }),
+    /无效的端口配置/,
+  );
+});
+
 test('buildLaunchArgs 带专用 profile 与调试端口', () => {
   const args = buildLaunchArgs({ profileDir: 'D:/p', port: 9410, url: 'https://www.zhipin.com' });
   assert.ok(args.includes('--user-data-dir=D:/p'));
@@ -34,6 +47,27 @@ test('buildLaunchArgs 带专用 profile 与调试端口', () => {
 
 test('findChrome 找不到时返回 null', () => {
   assert.equal(findChrome({ platform: 'win32', exists: () => false, env: {} }), null);
+});
+
+test('findChrome 优先 CHROME_PATH 并在无 Chrome 时回退 Edge', () => {
+  assert.equal(
+    findChrome({
+      platform: 'win32',
+      env: { CHROME_PATH: 'D:\\custom\\chrome.exe' },
+      exists: (p) => p === 'D:\\custom\\chrome.exe',
+    }),
+    'D:\\custom\\chrome.exe',
+  );
+  const edgeWin = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+  assert.equal(
+    findChrome({ platform: 'win32', env: {}, exists: (p) => p === edgeWin }),
+    edgeWin,
+  );
+  const edgeMac = '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge';
+  assert.equal(
+    findChrome({ platform: 'darwin', env: {}, exists: (p) => p === edgeMac }),
+    edgeMac,
+  );
 });
 
 test('runtime 读写清', () => {

@@ -6,7 +6,9 @@ const riskText = (risk) => (typeof risk === 'number' ? `${risk}/5` : '未评分'
 
 function jobRow({ job, ev }) {
   const match = ev ? `${ev.score} · ${esc(ev.reason || '')}` : '未评分';
-  return `| ${esc(job.company)} | ${esc(job.title)} | ${esc(job.salary)} | ${esc(job.activeText)} | ${match} | ${riskText(ev?.risk)} | [打开](${job.url}) |`;
+  const salary = esc(job.salary || job.salaryRaw || '未知');
+  const active = esc(job.activeText || (job.bossOnline === true ? '在线' : '未知'));
+  return `| ${esc(job.company)} | ${esc(job.title)} | ${salary} | ${active} | ${match} | ${riskText(ev?.risk)} | [打开](${job.url}) |`;
 }
 
 function table(rows) {
@@ -15,6 +17,29 @@ function table(rows) {
     '| --- | --- | --- | --- | --- | --- | --- |',
     ...rows,
   ].join('\n');
+}
+
+function splitMainAndRest(scored) {
+  const numericScores = scored
+    .map((s) => s.ev?.score)
+    .filter((v) => typeof v === 'number' && !Number.isNaN(v));
+  if (!numericScores.length) {
+    return { main: scored.slice(0, 8), rest: scored.slice(8) };
+  }
+  const maxScore = Math.max(...numericScores);
+  // Supports both the standard 5-point rubric (threshold 3.5) and legacy 100-point scores (threshold 70).
+  const threshold = maxScore > 5 ? 70 : 3.5;
+  const main = [];
+  const rest = [];
+  for (const item of scored) {
+    const score = item.ev?.score;
+    if (typeof score === 'number' && score >= threshold && main.length < 8) {
+      main.push(item);
+    } else {
+      rest.push(item);
+    }
+  }
+  return { main, rest };
 }
 
 export function renderReport({
@@ -26,17 +51,16 @@ export function renderReport({
 }) {
   const scored = jobs.map((job, index) => ({ job, ev: evaluation[job.id], index }));
   scored.sort((a, b) => (b.ev?.score ?? -1) - (a.ev?.score ?? -1) || a.index - b.index);
-  const main = scored.slice(0, 8);
-  const rest = scored.slice(8);
+  const { main, rest } = splitMainAndRest(scored);
 
-  const cities = (prefs.cities || []).map((c) => c.name).filter(Boolean).join('、') || '未设置';
+  const cities = (prefs.cities || []).map((c) => (typeof c === 'string' ? c : c.name)).filter(Boolean).join('、') || '未设置';
   const directions = (prefs.directions || []).join('、') || '未设置';
   const floor = prefs.salary?.floor ?? '未设置';
   const ceiling = prefs.salary?.ceiling;
   const months = prefs.experienceMonths ?? '未填写';
 
   const lines = [
-    '# dsh-boss-job 筛选报告',
+    '# boss-job-agent 筛选报告',
     '',
     `生成时间：${generatedAt}`,
     '',
@@ -65,7 +89,7 @@ export function renderReport({
       lines.push(`- ${esc(item.job?.title)} @ ${esc(item.job?.company)}：${esc((item.reasons || []).join('；'))}`);
     }
   } else {
-    lines.push('本报告基于已通过硬筛的岗位；剔除明细可运行 `dsh-boss-job filter` 查看。');
+    lines.push('本报告基于已通过硬筛的岗位；剔除明细可运行 `dsh-boss-job filter` 或 `boss_filter` 查看。');
   }
 
   lines.push(
@@ -74,7 +98,7 @@ export function renderReport({
     '免责声明：',
     '1. 数据来自 Boss 直聘公开页面，仅用于个人求职筛选，请遵守平台条款与 robots 约定。',
     '2. 评分由宿主 AI 依据 JD 生成，可能存在误判，投递前请自行核对岗位详情。',
-    '3. 本工具不自动打招呼、不投递、不修改账号状态。',
+    '3. 本版本严格只读，不自动打招呼、不投递、不修改账号状态。',
     '',
   );
   return lines.join('\n');
@@ -84,11 +108,12 @@ export function exportReport({ outDir, format = 'md', ...data }) {
   mkdirSync(outDir, { recursive: true });
   const md = renderReport(data);
   const mdPath = join(outDir, 'report.md');
+  const jsonPath = join(outDir, 'report.json');
   writeFileSync(mdPath, md, 'utf8');
   writeFileSync(
-    join(outDir, 'report.json'),
+    jsonPath,
     JSON.stringify({ generatedAt: data.generatedAt, evaluation: data.evaluation || {}, jobs: data.jobs || [] }, null, 2) + '\n',
     'utf8',
   );
-  return format === 'md' ? mdPath : mdPath;
+  return format === 'json' ? jsonPath : mdPath;
 }

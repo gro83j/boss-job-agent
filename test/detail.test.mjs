@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDetail } from '../src/core/detail.mjs';
+import { parseDetail, parseSalary } from '../src/core/detail.mjs';
 
 const raw = {
   url: 'https://www.zhipin.com/job_detail/7bf35b5bbce4db721XV83t2_GVNR.html',
@@ -27,6 +27,13 @@ test('parseDetail 提取薪资区间与数字', () => {
   assert.equal(job.salaryMax, 12000);
   assert.equal(job.id, '7bf35b5bbce4db721XV83t2_GVNR');
   assert.equal(warnings.length, 0);
+});
+
+test('parseSalary 支持小写 k、日薪与时薪', () => {
+  assert.deepEqual(parseSalary('10-15k·14薪'), { salaryMin: 10000, salaryMax: 15000 });
+  assert.deepEqual(parseSalary('150-200元/天'), { salaryMin: 3300, salaryMax: 4400 });
+  assert.deepEqual(parseSalary('30-40元/时'), { salaryMin: 5280, salaryMax: 7040 });
+  assert.deepEqual(parseSalary('面议'), { salaryMin: null, salaryMax: null });
 });
 
 test('parseDetail 缺 JD 时告警', () => {

@@ -53,7 +53,6 @@ export function resolveCityEntry(cities, { name, code } = {}) {
   if (!wantedName) return null;
   const byName = cities.find((c) => normalize(c.name) === wantedName);
   if (byName) return byName;
-  // e.g. user types a short name while the catalogue stores a longer one; try startsWith for those.
   return cities.find((c) => normalize(c.name).startsWith(wantedName)) ?? null;
 }
 
@@ -85,8 +84,7 @@ export async function fetchCities(cdp) {
   const payload = await evalJs(
     cdp,
     `(async()=>{const r=await fetch(${JSON.stringify(CITY_URL)},{credentials:'include'});return await r.json();})()`,
-    true,
-    15000,
+    { awaitPromise: true, timeoutMs: 15000 },
   );
   const cities = parseCityPayload(payload);
   if (!cities.length) throw new Error('city catalogue is empty: the endpoint format may have changed');

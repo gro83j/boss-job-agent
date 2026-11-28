@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyFilters, salaryMinFrom, requirementMonths } from '../src/core/filter.mjs';
+import { applyFilters, parseActiveDays, salaryMinFrom, requirementMonths } from '../src/core/filter.mjs';
 
 /** No preference is baked into the code: an empty prefs object keeps every job. */
 const base = {
@@ -20,8 +20,9 @@ test('空偏好保留所有岗位（不预设立场）', () => {
   assert.equal(rejected.length, 0);
 });
 
-test('只有 cities 非空时才按城市过滤', () => {
-  const prefs = { cities: [{ name: '示例市', code: '000000' }] };
+test('只有 cities 非空时才按城市过滤，并兼容市后缀', () => {
+  const prefs = { cities: [{ name: '示例', code: '000000' }] };
+  assert.equal(applyFilters([base], prefs).kept.length, 1);
   assert.equal(applyFilters([{ ...base, city: '另一市' }], prefs).rejected.length, 1);
   assert.match(applyFilters([{ ...base, city: '另一市' }], prefs).rejected[0].reasons.join(), /城市不符/);
   assert.equal(applyFilters([{ ...base, city: '另一市' }], {}).kept.length, 1);
@@ -71,10 +72,19 @@ test('经验过滤按岗位年限下限与用户自述月数比较', () => {
   assert.equal(applyFilters([{ ...base, exp: '未知' }], { experienceMonths: 7 }).kept.length, 1);
 });
 
-test('活跃度过滤只在 activeDays 明确时生效', () => {
-  const job = { ...base, activeText: '本周活跃' };
-  assert.equal(applyFilters([job], {}).kept.length, 1);
-  assert.match(applyFilters([job], { activeDays: 3 }).rejected[0].reasons.join(), /活跃度不足/);
+test('parseActiveDays 与 activeDays 动态阈值生效', () => {
+  assert.equal(parseActiveDays('今日活跃'), 0);
+  assert.equal(parseActiveDays('昨日活跃'), 1);
+  assert.equal(parseActiveDays('3日内活跃'), 3);
+  assert.equal(parseActiveDays('本周活跃'), 7);
+  assert.equal(parseActiveDays('本月活跃'), 30);
+
+  const weekJob = { ...base, activeText: '本周活跃' };
+  const threeDayJob = { ...base, activeText: '3日内活跃' };
+  assert.equal(applyFilters([weekJob], {}).kept.length, 1);
+  assert.match(applyFilters([weekJob], { activeDays: 3 }).rejected[0].reasons.join(), /活跃度不足/);
+  assert.equal(applyFilters([weekJob], { activeDays: 7 }).kept.length, 1);
+  assert.match(applyFilters([threeDayJob], { activeDays: 1 }).rejected[0].reasons.join(), /活跃度不足/);
   assert.equal(applyFilters([{ ...base, activeText: '今日活跃' }], { activeDays: 3 }).kept.length, 1);
 });
 
@@ -83,7 +93,6 @@ test('排除岗位/类目/排除词只匹配标题与标签', () => {
   assert.match(applyFilters([{ ...base, title: '示例岗位示例词' }], prefs).rejected[0].reasons.join(), /命中排除岗位/);
   assert.match(applyFilters([{ ...base, title: '某类目运营' }], prefs).rejected[0].reasons.join(), /命中排除类目/);
   assert.match(applyFilters([{ ...base, tags: ['外包'] }], prefs).rejected[0].reasons.join(), /命中排除词/);
-  // JD 正文不参与上面三类匹配，避免误伤
   assert.equal(applyFilters([{ ...base, jd: '本岗位不外包' }], prefs).kept.length, 1);
 });
 
@@ -93,6 +102,5 @@ test('excludeJdKeywords 只匹配 JD 正文', () => {
     applyFilters([{ ...base, jd: '要求精通某工具' }], prefs).rejected[0].reasons.join(),
     /命中排除 JD 关键词/,
   );
-  // 只在标题出现、JD 没提，不剔除
   assert.equal(applyFilters([{ ...base, title: '某工具运营', jd: '负责日常工作' }], prefs).kept.length, 1);
 });

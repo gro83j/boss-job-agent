@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { installSkill, mcpConfigSnippet, detectHosts } from '../src/core/setup.mjs';
+import { claudeMcpAddCommand, installSkill, mcpConfigSnippet, detectHosts } from '../src/core/setup.mjs';
 
 test('installSkill 在 .dsh/skills 建立链接', () => {
   const cwd = mkdtempSync(tmpdir() + '/bj-');
@@ -17,9 +17,10 @@ test('installSkill 重复安装时报告已存在', () => {
   assert.ok(existsSync(cwd));
 });
 
-test('mcpConfigSnippet 结构正确', () => {
+test('mcpConfigSnippet 与 claudeMcpAddCommand 结构正确', () => {
   const s = mcpConfigSnippet();
   assert.deepEqual(s.mcpServers['boss-job'].args, ['-y', 'dsh-boss-job', 'mcp']);
+  assert.equal(claudeMcpAddCommand(), 'claude mcp add boss-job -- npx -y dsh-boss-job mcp');
 });
 
 test('detectHosts 只返回已存在的宿主', () => {

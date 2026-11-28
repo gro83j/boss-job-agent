@@ -8,7 +8,7 @@ export const DETAIL_EXPR = `(function () {
   };
   const lines = (sel) => text(sel).split('\\n').map((s) => s.trim()).filter(Boolean);
   const titleRaw = text('.job-name') || text('h1');
-  const title = titleRaw.replace(/\\s*\\d+(?:\\.\\d+)?-\\d+(?:\\.\\d+)?K.*$/, '').trim();
+  const title = titleRaw.replace(/\\s*\\d+(?:\\.\\d+)?-\\d+(?:\\.\\d+)?[Kk].*$/, '').trim();
   const companyLines = lines('.level-list .company-name');
   const company = (companyLines[0] === '公司名称' ? companyLines[1] : companyLines[0]) || '';
   const sider = lines('.sider-company');
@@ -35,10 +35,31 @@ export const DETAIL_EXPR = `(function () {
   };
 })()`;
 
-function parseSalary(salary) {
-  const m = String(salary || '').match(/^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)K/);
-  if (!m) return { salaryMin: null, salaryMax: null };
-  return { salaryMin: Math.round(Number(m[1]) * 1000), salaryMax: Math.round(Number(m[2]) * 1000) };
+/** Parse Boss salary string (`8-12K`, `8-12k·13薪`, `150-200元/天`, `30-40元/时`) into monthly CNY bounds. */
+export function parseSalary(salary) {
+  const text = String(salary || '').trim();
+  const monthly = text.match(/(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*K/i);
+  if (monthly) {
+    return {
+      salaryMin: Math.round(Number(monthly[1]) * 1000),
+      salaryMax: Math.round(Number(monthly[2]) * 1000),
+    };
+  }
+  const daily = text.match(/(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*元\s*\/\s*[天日]/);
+  if (daily) {
+    return {
+      salaryMin: Math.round(Number(daily[1]) * 22),
+      salaryMax: Math.round(Number(daily[2]) * 22),
+    };
+  }
+  const hourly = text.match(/(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*元\s*\/\s*(?:时|小时)/);
+  if (hourly) {
+    return {
+      salaryMin: Math.round(Number(hourly[1]) * 8 * 22),
+      salaryMax: Math.round(Number(hourly[2]) * 8 * 22),
+    };
+  }
+  return { salaryMin: null, salaryMax: null };
 }
 
 export function parseDetail(raw) {
@@ -107,10 +128,14 @@ async function waitForDetail(cdp, timeoutMs = 16000) {
 }
 
 export async function fetchDetails({ cdp, ids, urlFor, intervalMs = [2500, 4500], warn = () => {} }) {
+  const uniqueIds = [...new Set((ids || []).map((s) => String(s || '').trim()).filter(Boolean))];
   const jobs = [];
   const warnings = [];
   let aborted = false;
-  for (const id of ids) {
+  let consecutiveFailures = 0;
+
+  for (let i = 0; i < uniqueIds.length; i++) {
+    const id = uniqueIds[i];
     const url = urlFor ? urlFor(id) : `https://www.zhipin.com/job_detail/${id}.html`;
     await cdp.send('Page.navigate', { url }, { timeoutMs: 15000 });
     const state = await waitForDetail(cdp);
@@ -122,15 +147,23 @@ export async function fetchDetails({ cdp, ids, urlFor, intervalMs = [2500, 4500]
         aborted = true;
         break;
       }
+      consecutiveFailures++;
       warnings.push(`岗位 ${id} 未加载出 JD，已跳过`);
       warn(`跳过 ${id}`);
+      if (consecutiveFailures >= 3) {
+        warnings.push('连续 3 个岗位未加载出 JD，可能触发风控或页面改版，已停止后续抓取');
+        aborted = true;
+        break;
+      }
+      if (i < uniqueIds.length - 1) await sleepRandom(intervalMs);
       continue;
     }
+    consecutiveFailures = 0;
     const raw = await evalJs(cdp, DETAIL_EXPR, { timeoutMs: 10000 });
     const parsed = parseDetail(raw && raw.url ? raw : { ...raw, url });
     jobs.push(...(parsed.job ? [parsed.job] : []));
     warnings.push(...parsed.warnings);
-    if (ids.indexOf(id) < ids.length - 1) await sleepRandom(intervalMs);
+    if (i < uniqueIds.length - 1) await sleepRandom(intervalMs);
   }
   return { jobs, warnings, aborted };
 }

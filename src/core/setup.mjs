@@ -57,7 +57,7 @@ export function installSkill({ host = 'auto', cwd = process.cwd(), env = process
   return { host: resolved, target, linked: Boolean(link === undefined), existed: false };
 }
 
-/** Config block users paste into an MCP-capable host. */
+/** Config block users paste into an MCP-capable host (npm package stays dsh-boss-job for compatibility). */
 export function mcpConfigSnippet() {
   return {
     mcpServers: {
@@ -67,4 +67,9 @@ export function mcpConfigSnippet() {
       },
     },
   };
+}
+
+/** One-liner for Claude Code CLI users. */
+export function claudeMcpAddCommand() {
+  return 'claude mcp add boss-job -- npx -y dsh-boss-job mcp';
 }

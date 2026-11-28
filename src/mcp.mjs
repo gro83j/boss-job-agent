@@ -1,17 +1,19 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { findChrome } from './core/chrome.mjs';
-import { ensureChrome, goto, hasLoginCookie, LOGIN_URL, readCookies } from './core/auth.mjs';
+import { findChrome, waitForDevtools } from './core/chrome.mjs';
+import { ensureChrome, goto, hasLoginCookie, LOGIN_URL, pageRequiresLogin, readCookies } from './core/auth.mjs';
+import { sleep } from './core/cdp.mjs';
 import { openSession } from './core/session.mjs';
 import { searchJobs } from './core/search.mjs';
 import { resolveCities } from './core/city.mjs';
 import { fetchDetails } from './core/detail.mjs';
 import { loadPrefs, mergePrefs, savePrefs } from './core/prefs.mjs';
+import { applyFilters } from './core/filter.mjs';
 import { exportReport } from './core/report.mjs';
-import { dataDir, reportsDir } from './core/paths.mjs';
+import { dataDir, jobsDir, reportsDir } from './core/paths.mjs';
 import { readRuntime } from './core/runtime.mjs';
-import { readFileSync } from 'node:fs';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
@@ -20,17 +22,17 @@ export const PROTOCOL_VERSION = '2024-11-05';
 export const TOOLS = [
   {
     name: 'boss_doctor',
-    description: '检查 Chrome、数据目录、专用 profile 与登录态是否就绪',
+    description: '检查 Chrome/Edge、数据目录、专用 profile 与登录态是否就绪',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'boss_login',
-    description: '打开专用 Chrome 窗口并检查是否已登录（用户需在窗口内扫码/验证码登录）',
+    description: '打开专用浏览器窗口并检查是否已登录（用户需在窗口内扫码/验证码登录）',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'boss_search',
-    description: '按关键词搜索 Boss 直聘职位列表，返回 job id/标题/薪资/公司',
+    description: '按关键词搜索 Boss 直聘职位列表，落盘完整 JSON 并返回 file 路径与精简岗位卡片',
     inputSchema: {
       type: 'object',
       properties: {
@@ -43,14 +45,28 @@ export const TOOLS = [
     },
   },
   {
-    name: 'boss_detail',
-    description: '按 job id 抓取详情（JD 正文、公司、招聘者活跃状态），单次最多 60 个',
+    name: 'boss_filter',
+    description: '按 preferences.json 对搜索列表或详情做硬筛，落盘 filtered.json 并返回精简保留/剔除结果',
     inputSchema: {
       type: 'object',
       properties: {
-        ids: { type: 'array', items: { type: 'string' }, description: 'job_detail 里的 id 列表' },
+        input: { type: 'string', description: 'boss_search 或 boss_detail 返回的本地 JSON 文件路径（推荐，省 Token）' },
+        jobs: { type: 'array', items: { type: 'object' }, description: '直接传入岗位数组（与 input 二选一）' },
+        prefs: { type: 'object', description: '可选：临时合并的筛选偏好（仅本次生效，不写盘）' },
       },
-      required: ['ids'],
+    },
+  },
+  {
+    name: 'boss_detail',
+    description: '抓取职位详情（JD 正文、公司、招聘者活跃状态），落盘 details.json 并返回截断后的精简详情',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        input: { type: 'string', description: 'boss_search 或 boss_filter 返回的本地 JSON 文件路径（推荐）' },
+        ids: { type: 'array', items: { type: 'string' }, description: '直接传入 job id 列表（与 input 二选一）' },
+        limit: { type: 'number', description: '本次最多抓取数量，默认 15，最大 60' },
+        jdMaxChars: { type: 'number', description: '返回给模型的 JD 截断字数，默认 1500（磁盘文件保留全文）' },
+      },
     },
   },
   {
@@ -60,7 +76,7 @@ export const TOOLS = [
   },
   {
     name: 'boss_prefs_set',
-    description: '合并写入岗位偏好（浅合并，avoid/keywords 去重）',
+    description: '合并写入岗位偏好（浅合并，avoid/keywords 等排除项去重）',
     inputSchema: {
       type: 'object',
       properties: { prefs: { type: 'object', description: '要合并的偏好片段' } },
@@ -69,35 +85,129 @@ export const TOOLS = [
   },
   {
     name: 'boss_export',
-    description: '把已抓取岗位与 AI 评分渲染成 Markdown 报告',
+    description: '把已抓取岗位与 AI 评分渲染成 Markdown 报告（强烈推荐传 input 文件路径而非完整 jobs 数组）',
     inputSchema: {
       type: 'object',
       properties: {
-        jobs: { type: 'array', items: { type: 'object' } },
+        input: { type: 'string', description: 'details.json 或 filtered.json 的本地路径（推荐，省 Token）' },
+        jobs: { type: 'array', items: { type: 'object' }, description: '直接传入岗位数组（兼容旧调用）' },
         evaluation: { type: 'object', description: '{ [jobId]: { fit, reachability, growth, risk, score, reason } }' },
         outDir: { type: 'string' },
       },
-      required: ['jobs'],
     },
   },
 ];
 
 const envOf = (ctx) => ctx.env || process.env;
 
+function timestamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+function safeName(value) {
+  return String(value || 'batch').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40);
+}
+
+function readJobsPayload(file) {
+  const parsed = JSON.parse(readFileSync(String(file), 'utf8'));
+  if (Array.isArray(parsed)) return { jobs: parsed, rejected: [] };
+  if (Array.isArray(parsed.kept)) {
+    return { jobs: parsed.kept, rejected: Array.isArray(parsed.rejected) ? parsed.rejected : [] };
+  }
+  if (Array.isArray(parsed.jobs)) {
+    return { jobs: parsed.jobs, rejected: Array.isArray(parsed.rejected) ? parsed.rejected : [] };
+  }
+  throw new Error(`无法从 ${file} 读出职位数组`);
+}
+
+function compactSearchJob(j) {
+  return {
+    id: j.id,
+    title: j.title,
+    salaryRaw: j.salaryRaw || j.salary || '',
+    salaryReliable: j.salaryReliable,
+    city: j.city,
+    area: j.area,
+    exp: j.exp,
+    degree: j.degree,
+    company: j.company,
+    bossOnline: j.bossOnline,
+    activeText: j.activeText,
+    tags: j.tags,
+    url: j.url,
+    searchQuery: j.searchQuery,
+    searchCity: j.searchCity,
+  };
+}
+
+function compactDetailJob(j, jdMaxChars = 1500) {
+  const jd = typeof j.jd === 'string' ? j.jd : '';
+  const truncated = jdMaxChars > 0 && jd.length > jdMaxChars;
+  return {
+    id: j.id,
+    title: j.title,
+    salary: j.salary,
+    salaryMin: j.salaryMin,
+    salaryMax: j.salaryMax,
+    exp: j.exp,
+    degree: j.degree,
+    city: j.city,
+    area: j.area,
+    company: j.company,
+    companySize: j.companySize,
+    companyIndustry: j.companyIndustry,
+    activeText: j.activeText,
+    bossName: j.bossName,
+    bossTitle: j.bossTitle,
+    tags: j.tags,
+    address: j.address,
+    url: j.url,
+    jd: truncated ? `${jd.slice(0, jdMaxChars)}…（已截断，完整 JD 见 file）` : jd,
+  };
+}
+
 function requireChrome(ctx) {
   const chrome = (ctx.chrome && ctx.chrome.find) || findChrome;
   const chromePath = chrome({ env: envOf(ctx) });
-  if (!chromePath) throw new Error('未找到 Chrome：请安装 Google Chrome 后重试');
+  if (!chromePath) throw new Error('未找到 Chrome 或 Edge：请安装 Google Chrome / Microsoft Edge，或设置 CHROME_PATH 环境变量');
   return chromePath;
 }
 
 const MCP_TOOL_HANDLERS = {
   async boss_doctor(_args, ctx) {
+    const env = envOf(ctx);
+    const chromePath = ((ctx.chrome && ctx.chrome.find) || findChrome)({ env });
+    const rt = readRuntime(env);
+    let devtoolsAlive = false;
+    let loggedIn = false;
+    let loginState = 'unknown（没有运行中的专用浏览器）';
+    if (rt?.port) {
+      try {
+        await waitForDevtools(rt.port, { timeoutMs: 1200 });
+        devtoolsAlive = true;
+        const cookies = await readCookies(rt.port, { timeoutMs: 2000 });
+        if (!hasLoginCookie(cookies)) {
+          loginState = '未登录（调用 boss_login）';
+        } else {
+          const needsLogin = await pageRequiresLogin(rt.port).catch(() => false);
+          loggedIn = !needsLogin;
+          loginState = needsLogin ? '登录态已失效（重新调用 boss_login）' : '已登录';
+        }
+      } catch {
+        loginState = 'unknown（DevTools 不可达，调用 boss_login 重开窗口）';
+      }
+    }
     return {
       node: process.version,
-      chrome: ((ctx.chrome && ctx.chrome.find) || findChrome)({ env: envOf(ctx) }),
-      dataDir: dataDir(envOf(ctx)),
-      runtime: readRuntime(envOf(ctx)),
+      chrome: chromePath,
+      browser: chromePath,
+      dataDir: dataDir(env),
+      runtime: rt,
+      devtoolsAlive,
+      loggedIn,
+      loginState,
     };
   },
 
@@ -119,15 +229,16 @@ const MCP_TOOL_HANDLERS = {
       reused,
       loggedIn,
       loginUrl: LOGIN_URL,
-      message: loggedIn ? '已登录' : '专用 Chrome 已打开，请完成登录后再次调用 boss_login 或 boss_search',
+      message: loggedIn ? '已登录' : '专用浏览器已打开，请完成登录后再次调用 boss_login 或 boss_search',
     };
   },
 
   async boss_search(args, ctx) {
+    const env = envOf(ctx);
     const chromePath = args.chrome || requireChrome(ctx);
     const session = await openSession({
       chromePath,
-      env: envOf(ctx),
+      env,
       url: 'https://www.zhipin.com/web/geek/jobs',
     });
     try {
@@ -138,18 +249,20 @@ const MCP_TOOL_HANDLERS = {
         .filter(Boolean);
       if (!queries.length) throw new Error('queries 不能为空');
       const cityInputs = Array.isArray(args.cities) ? args.cities : args.city ? [args.city] : [];
-      const prefs = ((ctx.prefs && ctx.prefs.load) || (() => loadPrefs(envOf(ctx))))();
+      const prefs = ((ctx.prefs && ctx.prefs.load) || (() => loadPrefs(env)))();
       const cityEntries = cityInputs.length ? cityInputs : prefs.cities || [];
       if (!cityEntries.length) throw new Error('cities 不能为空：先完成偏好访谈，或传入城市名');
-      const { resolved, unknown } = await resolveCities(session.cdp, envOf(ctx), cityEntries);
+      const { resolved, unknown } = await resolveCities(session.cdp, env, cityEntries);
       if (!resolved.length) throw new Error(`无法识别城市：${unknown.join('、') || cityEntries.join('、')}`);
       if (queries.length * resolved.length > 12) throw new Error('城市×关键词组合不能超过 12 组');
       const pages = Math.min(3, Math.max(1, Number(args.pages || 1)));
       const jobs = [];
       const seen = new Set();
       const warnings = unknown.length ? [`无法识别城市：${unknown.join('、')}`] : [];
-      for (const city of resolved) {
-        for (const query of queries) {
+      for (let ci = 0; ci < resolved.length; ci++) {
+        const city = resolved[ci];
+        for (let qi = 0; qi < queries.length; qi++) {
+          const query = queries[qi];
           const result = await searchJobs({ cdp: session.cdp, query, city: city.code, pages });
           warnings.push(...result.warnings.map((w) => `${city.name}/${query}: ${w}`));
           for (const job of result.jobs) {
@@ -157,24 +270,98 @@ const MCP_TOOL_HANDLERS = {
             seen.add(job.id);
             jobs.push({ ...job, searchQuery: query, searchCity: city.name });
           }
+          if (ci !== resolved.length - 1 || qi !== queries.length - 1) {
+            await sleep(1200 + Math.floor(Math.random() * 1200));
+          }
         }
       }
-      return { count: jobs.length, jobs, warnings, cities: resolved.map((c) => c.name), queries };
+      const dir = jobsDir(timestamp(), env);
+      mkdirSync(dir, { recursive: true });
+      const suffix = queries.length > 1 ? `-${queries.length}q` : '';
+      const file = join(dir, `search-${safeName(queries[0])}${suffix}.json`);
+      writeFileSync(file, JSON.stringify(jobs, null, 2) + '\n', 'utf8');
+      return {
+        count: jobs.length,
+        file,
+        cities: resolved.map((c) => c.name),
+        queries,
+        warnings,
+        jobs: jobs.map(compactSearchJob),
+      };
     } finally {
       session.cdp.close();
     }
   },
 
+  async boss_filter(args, ctx) {
+    const env = envOf(ctx);
+    let jobs;
+    if (args.input) {
+      ({ jobs } = readJobsPayload(args.input));
+    } else if (Array.isArray(args.jobs)) {
+      jobs = args.jobs;
+    } else {
+      throw new Error('请传入 input 文件路径或 jobs 数组');
+    }
+    const basePrefs = ((ctx.prefs && ctx.prefs.load) || (() => loadPrefs(env)))();
+    const effectivePrefs = args.prefs && typeof args.prefs === 'object' ? mergePrefs(basePrefs, args.prefs) : basePrefs;
+    const { kept, rejected } = applyFilters(jobs, effectivePrefs);
+    const dir = jobsDir(timestamp(), env);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'filtered.json');
+    writeFileSync(file, JSON.stringify({ kept, rejected }, null, 2) + '\n', 'utf8');
+    return {
+      keptCount: kept.length,
+      rejectedCount: rejected.length,
+      file,
+      kept: kept.map(compactSearchJob),
+      rejectedSummary: rejected.slice(0, 20).map((r) => ({
+        id: r.job?.id,
+        title: r.job?.title,
+        company: r.job?.company,
+        reasons: r.reasons,
+      })),
+    };
+  },
+
   async boss_detail(args, ctx) {
-    const ids = (Array.isArray(args.ids) ? args.ids : []).slice(0, 60);
-    if (!ids.length) throw new Error('ids 不能为空');
+    const env = envOf(ctx);
+    let ids = [];
+    if (args.input) {
+      const { jobs } = readJobsPayload(args.input);
+      ids = jobs.map((j) => (typeof j === 'string' ? j : j?.id)).filter(Boolean);
+    } else if (Array.isArray(args.ids)) {
+      ids = args.ids.map((s) => String(s || '').trim()).filter(Boolean);
+    }
+    ids = [...new Set(ids)];
+    if (!ids.length) throw new Error('请传入 input 文件路径或非空 ids 数组');
+    const requestedLimit = args.limit !== undefined ? Number(args.limit) : 15;
+    const limit = Number.isFinite(requestedLimit) ? Math.min(60, Math.max(1, Math.floor(requestedLimit))) : 15;
+    const truncatedIds = ids.length > limit;
+    const batchIds = ids.slice(0, limit);
+    const jdMaxChars = Number.isFinite(Number(args.jdMaxChars)) ? Number(args.jdMaxChars) : 1500;
+
     const chromePath = args.chrome || requireChrome(ctx);
-    const session = await openSession({ chromePath, env: envOf(ctx) });
+    const session = await openSession({ chromePath, env });
     try {
       const cookies = await readCookies(session.port);
       if (!hasLoginCookie(cookies)) throw new Error('未检测到登录态：先调用 boss_login 完成登录');
-      const { jobs, warnings, aborted } = await fetchDetails({ cdp: session.cdp, ids });
-      return { count: jobs.length, jobs, warnings, aborted };
+      const { jobs, warnings, aborted } = await fetchDetails({ cdp: session.cdp, ids: batchIds });
+      if (truncatedIds) {
+        warnings.unshift(`候选共 ${ids.length} 个，本次按 limit=${limit} 截取前 ${limit} 个`);
+      }
+      const dir = jobsDir(timestamp(), env);
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, 'details.json');
+      writeFileSync(file, JSON.stringify(jobs, null, 2) + '\n', 'utf8');
+      return {
+        count: jobs.length,
+        totalCandidates: ids.length,
+        file,
+        aborted,
+        warnings,
+        jobs: jobs.map((j) => compactDetailJob(j, jdMaxChars)),
+      };
     } finally {
       session.cdp.close();
     }
@@ -193,15 +380,27 @@ const MCP_TOOL_HANDLERS = {
   },
 
   async boss_export(args, ctx) {
-    const outDir = args.outDir || reportsDir(new Date().toISOString().replace(/[:.]/g, '-'), envOf(ctx));
+    const env = envOf(ctx);
+    let jobs = [];
+    let rejected = [];
+    if (args.input) {
+      ({ jobs, rejected } = readJobsPayload(args.input));
+    } else if (Array.isArray(args.jobs)) {
+      jobs = args.jobs;
+      rejected = Array.isArray(args.rejected) ? args.rejected : [];
+    } else {
+      throw new Error('请传入 input 文件路径或 jobs 数组');
+    }
+    const outDir = args.outDir || reportsDir(new Date().toISOString().replace(/[:.]/g, '-'), env);
     const report = ((ctx.report && ctx.report.export) || exportReport)({
       outDir,
-      prefs: (ctx.prefs && ctx.prefs.load ? ctx.prefs.load : () => loadPrefs(envOf(ctx)))(),
-      jobs: args.jobs || [],
+      prefs: (ctx.prefs && ctx.prefs.load ? ctx.prefs.load : () => loadPrefs(env))(),
+      jobs,
+      rejected,
       evaluation: args.evaluation || {},
       generatedAt: new Date().toISOString().slice(0, 10),
     });
-    return { report };
+    return { report, count: jobs.length, rejectedCount: rejected.length };
   },
 };
 
@@ -275,7 +474,6 @@ export function startStdio({ input = process.stdin, output = process.stdout, ctx
 
 export { MCP_TOOL_HANDLERS, join };
 
-// Entry point when the DSH mcp-client row runs `node <pkg>/src/mcp.mjs`.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   startStdio({});
 }

@@ -1,7 +1,7 @@
 {
   "name": "dsh-boss-job",
-  "version": "0.5.1",
-  "description": "AI-assisted Boss直聘 job screening: Skill + CLI + MCP, running in your own logged-in Chrome",
+  "version": "0.6.0",
+  "description": "AI-assisted Boss直聘 job screening agent: Skill + MCP + CLI for Claude Code, Cursor, Codex & DSH — runs in your own Chrome/Edge",
   "type": "module",
   "main": "./src/index.mjs",
   "exports": {
@@ -10,7 +10,8 @@
   },
   "bin": {
     "dsh-boss-job": "src/cli.mjs",
-    "boss-job": "src/cli.mjs"
+    "boss-job": "src/cli.mjs",
+    "boss-job-agent": "src/cli.mjs"
   },
   "engines": {
     "node": ">=20"
@@ -31,6 +32,10 @@
     "boss-zhipin",
     "job-search",
     "mcp",
+    "mcp-server",
+    "claude-code",
+    "cursor",
+    "codex",
     "dsh-plugin",
     "skill",
     "chrome-cdp",
@@ -42,13 +47,13 @@
     "name": "大肥鱼 (gro83j)",
     "email": "805947599@qq.com"
   },
-  "homepage": "https://github.com/gro83j/dsh-boss-job#readme",
+  "homepage": "https://github.com/gro83j/boss-job-agent#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/gro83j/dsh-boss-job.git"
+    "url": "git+https://github.com/gro83j/boss-job-agent.git"
   },
   "bugs": {
-    "url": "https://github.com/gro83j/dsh-boss-job/issues"
+    "url": "https://github.com/gro83j/boss-job-agent/issues"
   },
   "dsh": {
     "bundle": {

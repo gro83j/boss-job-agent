@@ -6,6 +6,29 @@
 
 export const RECENT_ACTIVE_RE = /刚刚活跃|今日活跃|3日内活跃|在线/;
 
+/**
+ * Convert Boss recruiter activity strings (`在线`, `刚刚活跃`, `今日活跃`,
+ * `昨日活跃`, `3日内活跃`, `本周活跃`, `本月活跃`, `半年前活跃`) into an upper-bound
+ * day count. Returns null when the text is empty or unrecognized.
+ */
+export function parseActiveDays(activeText) {
+  const text = String(activeText || '').trim();
+  if (!text) return null;
+  if (/在线|刚刚活跃|今日活跃/.test(text)) return 0;
+  if (/昨日活跃/.test(text)) return 1;
+  const days = text.match(/(\d+)\s*[日天]内活跃/);
+  if (days) return parseInt(days[1], 10);
+  if (/本周活跃/.test(text)) return 7;
+  const weeks = text.match(/(\d+)\s*周内活跃/);
+  if (weeks) return parseInt(weeks[1], 10) * 7;
+  if (/本月活跃/.test(text)) return 30;
+  const months = text.match(/(\d+)\s*个?月内活跃/);
+  if (months) return parseInt(months[1], 10) * 30;
+  if (/半年/.test(text)) return 180;
+  if (/年前活跃|一年/.test(text)) return 365;
+  return null;
+}
+
 /** Monthly CNY lower bound from a salary string such as `8-12K`, `7-10K·13薪`, or `150-200元/天`. */
 export function salaryMinFrom(job) {
   if (job && typeof job.salaryMin === 'number') return job.salaryMin;
@@ -43,8 +66,12 @@ function includesAny(text, words) {
   return words.some((word) => typeof word === 'string' && word.length > 0 && text.includes(word));
 }
 
+function normalizeCity(name) {
+  return String(name || '').trim().replace(/市$/, '');
+}
+
 export function applyFilters(jobs, prefs = {}) {
-  const cities = (prefs.cities || []).map((c) => c.name).filter(Boolean);
+  const cities = (prefs.cities || []).map((c) => normalizeCity(typeof c === 'string' ? c : c?.name)).filter(Boolean);
   const floor = prefs.salary?.floor ?? null;
   const ceiling = prefs.salary?.ceiling ?? null;
   const months = prefs.experienceMonths ?? null;
@@ -55,7 +82,8 @@ export function applyFilters(jobs, prefs = {}) {
   for (const job of jobs || []) {
     const reasons = [];
     const cityText = String(job.city || '');
-    if (cities.length && !cities.some((name) => cityText.includes(name))) {
+    const normalizedJobCity = normalizeCity(cityText);
+    if (cities.length && !cities.some((name) => normalizedJobCity.includes(name) || name.includes(normalizedJobCity) && normalizedJobCity.length > 0)) {
       reasons.push(`城市不符: ${cityText || '未知'}`);
     }
 
@@ -74,9 +102,13 @@ export function applyFilters(jobs, prefs = {}) {
       }
     }
 
-    const activeText = String(job.activeText || '');
-    if (activeDays !== null && activeDays > 0 && activeText && !RECENT_ACTIVE_RE.test(activeText)) {
-      reasons.push(`活跃度不足: ${activeText}`);
+    const activeText = String(job.activeText || (job.bossOnline === true ? '在线' : ''));
+    if (activeDays !== null && activeDays > 0 && activeText) {
+      const days = parseActiveDays(activeText);
+      const tooOld = days !== null ? days > activeDays : !RECENT_ACTIVE_RE.test(activeText);
+      if (tooOld) {
+        reasons.push(`活跃度不足: ${activeText}（要求 ${activeDays} 天内）`);
+      }
     }
 
     const title = String(job.title || '');

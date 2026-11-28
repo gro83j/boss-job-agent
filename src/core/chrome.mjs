@@ -6,23 +6,44 @@ import { join } from 'node:path';
 export const WINDOWS_EXCLUDED_PORT_RANGE = [9201, 9300];
 
 /**
- * Locate a Chrome binary. Returns null when nothing is found, so callers can
- * print actionable hints instead of throwing.
+ * Locate a Chromium-based browser (Chrome preferred, Microsoft Edge fallback).
+ * Honors `CHROME_PATH` when set and existing. Returns null when nothing is found,
+ * so callers can print actionable hints instead of throwing.
  */
 export function findChrome({ platform = process.platform, env = process.env, exists = existsSync } = {}) {
+  const override = env && typeof env.CHROME_PATH === 'string' ? env.CHROME_PATH.trim() : '';
+  if (override && exists(override)) return override;
+
   const candidates = [];
   if (platform === 'win32') {
     candidates.push(
       'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
       'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
     );
-    if (env.LOCALAPPDATA) {
+    if (env?.LOCALAPPDATA) {
       candidates.push(join(env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'));
     }
+    candidates.push(
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    );
+    if (env?.LOCALAPPDATA) {
+      candidates.push(join(env.LOCALAPPDATA, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+    }
   } else if (platform === 'darwin') {
-    candidates.push('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+    candidates.push(
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    );
   } else {
-    candidates.push('/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium');
+    candidates.push(
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      '/usr/bin/microsoft-edge',
+      '/usr/bin/microsoft-edge-stable',
+    );
   }
   return candidates.find((p) => exists(p)) || null;
 }
@@ -38,9 +59,10 @@ export function isPortFree(port, { host = '127.0.0.1' } = {}) {
 }
 
 /**
- * Pick a port Chrome can actually bind. Windows reserves 9201-9300 for
- * WinNAT/Hyper-V, so those are skipped outright; if the whole window is busy we
- * fall back to high ephemeral ports.
+ * Pick a port Chrome/Edge can actually bind.
+ * - Honors `preferredPort` (e.g. from `BOSS_JOB_PORT`) if provided.
+ * - Windows reserves 9201-9300 for WinNAT/Hyper-V, so those are skipped outright.
+ * - If the default window is busy, falls back to high ephemeral ports.
  */
 export async function pickPort({
   platform = process.platform,
@@ -48,7 +70,17 @@ export async function pickPort({
   end = 9500,
   probe = isPortFree,
   random = Math.random,
+  preferredPort = null,
 } = {}) {
+  if (preferredPort !== null && preferredPort !== undefined && preferredPort !== '') {
+    const forced = Number(preferredPort);
+    if (!Number.isInteger(forced) || forced < 1024 || forced > 65535) {
+      throw new Error(`无效的端口配置 BOSS_JOB_PORT=${preferredPort}（需要 1024–65535 的整数）`);
+    }
+    if (await probe(forced)) return forced;
+    throw new Error(`指定端口 BOSS_JOB_PORT=${forced} 已被占用，请更换端口或关闭占用进程`);
+  }
+
   for (let port = start; port <= end; port++) {
     if (platform === 'win32' && port >= WINDOWS_EXCLUDED_PORT_RANGE[0] && port <= WINDOWS_EXCLUDED_PORT_RANGE[1]) {
       continue;
@@ -61,8 +93,6 @@ export async function pickPort({
     fallback = port;
     if (await probe(port)) return port;
   }
-  // High ports are rarely contended; returning the last candidate lets Chrome
-  // surface a bind error (and doctor explain it) instead of blocking login.
   return fallback;
 }
 
@@ -78,7 +108,7 @@ export function buildLaunchArgs({ profileDir, port, url }) {
   ];
 }
 
-/** Spawn a detached Chrome that survives this process. */
+/** Spawn a detached Chrome/Edge that survives this process. */
 export function launchChrome({ chromePath, profileDir, port, url }) {
   const child = spawn(chromePath, buildLaunchArgs({ profileDir, port, url }), {
     detached: true,
@@ -105,5 +135,5 @@ export async function waitForDevtools(port, { timeoutMs = 15000, fetchImpl = fet
     await sleep(250);
   }
   const detail = lastError ? ` (${lastError.message})` : '';
-  throw new Error(`Chrome DevTools did not start on port ${port}${detail}`);
+  throw new Error(`Browser DevTools did not start on port ${port}${detail}`);
 }

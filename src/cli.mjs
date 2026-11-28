@@ -2,7 +2,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { findChrome } from './core/chrome.mjs';
+import { findChrome, waitForDevtools } from './core/chrome.mjs';
 import { ensureChrome, goto, hasLoginCookie, loginCookieValue, LOGIN_URL, pageRequiresLogin, readCookies, waitForNewLogin } from './core/auth.mjs';
 import { dataDir, jobsDir, profileDir, reportsDir } from './core/paths.mjs';
 import { readRuntime } from './core/runtime.mjs';
@@ -14,24 +14,22 @@ import { fetchDetails } from './core/detail.mjs';
 import { loadPrefs } from './core/prefs.mjs';
 import { applyFilters } from './core/filter.mjs';
 import { exportReport } from './core/report.mjs';
-import { installSkill, mcpConfigSnippet } from './core/setup.mjs';
+import { claudeMcpAddCommand, installSkill, mcpConfigSnippet } from './core/setup.mjs';
 import { startStdio } from './mcp.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8'));
-
-function notImplemented(name) {
-  return async (_args, io) => {
-    io.stdout(`「${name}」尚未实现\n`);
-    return 0;
-  };
-}
 
 export function parseFlags(args) {
   const flags = {};
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (!arg.startsWith('--')) continue;
+    const eq = arg.indexOf('=');
+    if (eq !== -1) {
+      flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+      continue;
+    }
     const key = arg.slice(2);
     const next = args[i + 1];
     if (next !== undefined && !next.startsWith('--')) {
@@ -68,43 +66,47 @@ function safeName(value) {
 
 function table(jobs) {
   const header = ['标题', '薪资', '区域', '公司', 'id'].join('\t');
-  const rows = jobs.map((j) => [j.title, j.salaryRaw || '-', j.area || '-', j.company || '-', j.id].join('\t'));
+  const rows = jobs.map((j) => [j.title, j.salaryRaw || j.salary || '-', j.area || j.city || '-', j.company || '-', j.id].join('\t'));
   return [header, ...rows].join('\n');
 }
 
-function readJobs(file) {
+export function readJobs(file) {
   const parsed = JSON.parse(readFileSync(file, 'utf8'));
   if (Array.isArray(parsed)) return parsed;
+  if (Array.isArray(parsed.kept)) return parsed.kept;
   if (Array.isArray(parsed.jobs)) return parsed.jobs;
   throw new Error(`无法从 ${file} 读出职位数组`);
 }
 
+const MISSING_BROWSER_HINT =
+  '未找到 Chrome 或 Edge：请安装 Google Chrome / Microsoft Edge，或用 --chrome <path> / CHROME_PATH 环境变量指定路径。\n';
+
 export const COMMANDS = {
   login: {
-    describe: '打开专用 Chrome 窗口，用你自己的 Boss 直聘账号登录',
+    describe: '打开专用 Chrome/Edge 窗口，用你自己的 Boss 直聘账号登录',
     run: async (args, io) => {
       const flags = parseFlags(args);
-      const chromePath = findChrome({ env: io.env });
+      const chromePath = flags.chrome || findChrome({ env: io.env });
       if (!chromePath) {
-        io.stderr('未找到 Chrome：请先安装 Google Chrome，或用 --chrome <path> 指定路径。\n');
+        io.stderr(MISSING_BROWSER_HINT);
         return 2;
       }
       const { port, pid, reused } = await ensureChrome({ chromePath, env: io.env, url: LOGIN_URL });
       io.stdout(
         reused
-          ? `复用已运行的专用 Chrome（端口 ${port}）\n`
-          : `已启动专用 Chrome（端口 ${port}，pid ${pid}）\n`,
+          ? `复用已运行的专用浏览器（端口 ${port}）\n`
+          : `已启动专用浏览器（端口 ${port}，pid ${pid}）\n`,
       );
       if (reused) {
         try {
           await goto(port, LOGIN_URL);
         } catch {
-          // 窗口已可用，导航失败不阻塞登录
+          // window is usable even if navigation fails
         }
       }
       const initial = loginCookieValue(await readCookies(port).catch(() => []));
       const timeoutMinutes = Number(flags.timeout || 5);
-      io.stdout(`请在弹出的 Chrome 窗口完成登录（扫码或手机验证码），最多等待 ${timeoutMinutes} 分钟。\n`);
+      io.stdout(`请在弹出的浏览器窗口完成登录（扫码或手机验证码），最多等待 ${timeoutMinutes} 分钟。\n`);
       const ok = await waitForNewLogin({
         readCookies: () => readCookies(port),
         initial,
@@ -114,7 +116,6 @@ export const COMMANDS = {
         io.stderr('等待超时，请重试 `dsh-boss-job login`\n');
         return 1;
       }
-      // The login page also renders a guest header briefly; give it a moment to redirect.
       let needsLogin = true;
       for (let i = 0; i < 5 && needsLogin; i++) {
         needsLogin = await pageRequiresLogin(port).catch(() => true);
@@ -151,7 +152,7 @@ export const COMMANDS = {
       }
       const chromePath = flags.chrome || findChrome({ env: io.env });
       if (!chromePath) {
-        io.stderr('未找到 Chrome：请先安装 Google Chrome，或用 --chrome <path> 指定路径。\n');
+        io.stderr(MISSING_BROWSER_HINT);
         return 2;
       }
       const session = await openSession({ chromePath, env: io.env, url: 'https://www.zhipin.com/web/geek/jobs' });
@@ -217,28 +218,36 @@ export const COMMANDS = {
     },
   },
   detail: {
-    describe: '抓取职位详情（JD 正文、公司、招聘者活跃状态）',
+    describe: '抓取职位详情（支持 --input <jobs.json> --limit 15 或 --ids / --file）',
     run: async (args, io) => {
       const flags = parseFlags(args);
+      const inputFile = flags.input || flags.in;
       let ids = [];
-      if (flags.ids) ids = String(flags.ids).split(',').map((s) => s.trim()).filter(Boolean);
-      else if (flags.file) {
+      if (inputFile) {
+        const jobs = readJobs(String(inputFile));
+        ids = jobs.map((j) => (typeof j === 'string' ? j : j?.id)).filter(Boolean);
+      } else if (flags.ids) {
+        ids = String(flags.ids).split(',').map((s) => s.trim()).filter(Boolean);
+      } else if (flags.file) {
         ids = readFileSync(String(flags.file), 'utf8')
           .split(/\r?\n/)
           .map((s) => s.trim())
           .filter(Boolean);
       }
+      ids = [...new Set(ids)];
       if (!ids.length) {
-        io.stderr('用法：dsh-boss-job detail --ids <a,b> 或 --file ids.txt [--json]\n');
+        io.stderr('用法：dsh-boss-job detail --input <jobs.json|filtered.json> [--limit 15] [--json]\n      或：dsh-boss-job detail --ids <a,b> | --file ids.txt [--json]\n');
         return 1;
       }
-      if (ids.length > 60) {
-        io.stderr('单次最多 60 个，已截断到前 60 个。\n');
-        ids = ids.slice(0, 60);
+      const requestedLimit = flags.limit !== undefined ? Number(flags.limit) : 60;
+      const limit = Number.isFinite(requestedLimit) ? Math.min(60, Math.max(1, Math.floor(requestedLimit))) : 60;
+      if (ids.length > limit) {
+        io.stderr(`本次上限 ${limit} 个（单次最高 60），已截取前 ${limit} 个（共 ${ids.length} 个）。\n`);
+        ids = ids.slice(0, limit);
       }
       const chromePath = flags.chrome || findChrome({ env: io.env });
       if (!chromePath) {
-        io.stderr('未找到 Chrome：请先安装 Google Chrome，或用 --chrome <path> 指定路径。\n');
+        io.stderr(MISSING_BROWSER_HINT);
         return 2;
       }
       const session = await openSession({ chromePath, env: io.env });
@@ -271,20 +280,25 @@ export const COMMANDS = {
     },
   },
   filter: {
-    describe: '按 preferences.json 做硬筛与评分',
+    describe: '按 preferences.json 做硬筛',
     run: async (args, io) => {
       const flags = parseFlags(args);
-      if (!flags.input) {
-        io.stderr('用法：dsh-boss-job filter --input details.json [--out <dir>]\n');
+      const inputFile = flags.input || flags.in;
+      if (!inputFile) {
+        io.stderr('用法：dsh-boss-job filter --input <jobs.json|details.json> [--out <dir>] [--json]\n');
         return 1;
       }
-      const jobs = readJobs(String(flags.input));
+      const jobs = readJobs(String(inputFile));
       const prefs = loadPrefs(io.env, { warn: (m) => io.stderr(`[warn] ${m}\n`) });
       const { kept, rejected } = applyFilters(jobs, prefs);
       const dir = flags.out ? String(flags.out) : jobsDir(timestamp(), io.env);
       mkdirSync(dir, { recursive: true });
       const file = join(dir, 'filtered.json');
       writeFileSync(file, JSON.stringify({ kept, rejected }, null, 2) + '\n', 'utf8');
+      if (flags.json) {
+        io.stdout(JSON.stringify({ keptCount: kept.length, rejectedCount: rejected.length, file, kept, rejected }) + '\n');
+        return 0;
+      }
       io.stdout(`保留 ${kept.length} 个，剔除 ${rejected.length} 个，已写入 ${file}\n`);
       for (const item of rejected.slice(0, 10)) {
         io.stdout(`- ${item.job.title}：${item.reasons.join('；')}\n`);
@@ -296,16 +310,18 @@ export const COMMANDS = {
     describe: '把筛选结果渲染成 Markdown 报告',
     run: async (args, io) => {
       const flags = parseFlags(args);
-      if (!flags.input) {
-        io.stderr('用法：dsh-boss-job export --input filtered.json [--eval evaluation.json] [--out <dir>]\n');
+      const inputFile = flags.input || flags.in;
+      if (!inputFile) {
+        io.stderr('用法：dsh-boss-job export --input <filtered.json|details.json> [--evaluation <eval.json>] [--out <dir>]\n');
         return 1;
       }
-      const parsed = JSON.parse(readFileSync(String(flags.input), 'utf8'));
+      const parsed = JSON.parse(readFileSync(String(inputFile), 'utf8'));
       const jobs = Array.isArray(parsed) ? parsed : Array.isArray(parsed.kept) ? parsed.kept : parsed.jobs || [];
       const rejected = Array.isArray(parsed.rejected) ? parsed.rejected : [];
       const prefs = loadPrefs(io.env, { warn: (m) => io.stderr(`[warn] ${m}\n`) });
       let evaluation = {};
-      if (flags.eval) evaluation = JSON.parse(readFileSync(String(flags.eval), 'utf8'));
+      const evalFile = flags.evaluation || flags.eval;
+      if (evalFile) evaluation = JSON.parse(readFileSync(String(evalFile), 'utf8'));
       const outDir = flags.out ? String(flags.out) : reportsDir(timestamp(), io.env);
       const mdPath = exportReport({
         outDir,
@@ -320,44 +336,61 @@ export const COMMANDS = {
     },
   },
   setup: {
-    describe: '把 Skill 安装到 DSH / Claude Code / Codex，并打印 MCP 配置',
+    describe: '把 Skill 安装到 Claude Code / Cursor / Codex / DSH，并打印 MCP 配置',
     run: async (args, io) => {
       const flags = parseFlags(args);
       const host = String(flags.host || 'auto');
       const result = installSkill({ host, cwd: io.cwd, env: io.env });
-      io.stdout(`Skill 已安装：${result.target}${result.existed ? '（已存在，未覆盖）' : ''}\n`);
-      io.stdout('MCP 配置（加入 Claude Code / DSH 的 MCP 设置）：\n');
+      io.stdout(`Skill 已安装（${result.host}）：${result.target}${result.existed ? '（已存在，未覆盖）' : ''}\n`);
+      io.stdout('\nClaude Code 一行接入 MCP：\n');
+      io.stdout(`  ${claudeMcpAddCommand()}\n`);
+      io.stdout('\n其他宿主（Cursor / Codex / DSH）MCP JSON 配置：\n');
       io.stdout(JSON.stringify(mcpConfigSnippet(), null, 2) + '\n');
-      io.stdout('下一步：dsh-boss-job login\n');
+      io.stdout('\n下一步：npx dsh-boss-job login\n');
       return 0;
     },
   },
   doctor: {
-    describe: '自检：Chrome、端口、登录态、数据目录',
-    run: async (_args, io) => {
-      const chromePath = findChrome({ env: io.env });
+    describe: '自检：Chrome/Edge、端口、登录态、数据目录',
+    run: async (args, io) => {
+      const flags = parseFlags(args);
+      const chromePath = flags.chrome || findChrome({ env: io.env });
       const lines = [
-        'dsh-boss-job doctor',
+        'boss-job-agent (dsh-boss-job) doctor',
         `  Node       ${process.version}`,
-        `  Chrome     ${chromePath || '未找到'}`,
+        `  浏览器     ${chromePath || '未找到'}`,
         `  数据目录   ${dataDir(io.env)}`,
       ];
       const rt = readRuntime(io.env);
-      if (rt && rt.port) {
-        let alive = false;
+      let devtoolsAlive = false;
+      if (rt?.port) {
         try {
-          process.kill(rt.pid, 0);
-          alive = true;
+          await waitForDevtools(rt.port, { timeoutMs: 1200 });
+          devtoolsAlive = true;
         } catch {
-          alive = false;
+          devtoolsAlive = false;
         }
-        lines.push(`  runtime    port ${rt.port} pid ${rt.pid}${alive ? '' : '（进程已退出，下次启动会重开）'}`);
+        let pidAlive = false;
+        if (!devtoolsAlive && rt.pid) {
+          try {
+            process.kill(rt.pid, 0);
+            pidAlive = true;
+          } catch {
+            pidAlive = false;
+          }
+        }
+        const statusNote = devtoolsAlive
+          ? '（DevTools 运行中）'
+          : pidAlive
+            ? '（进程存活但 DevTools 不可达）'
+            : '（进程已退出，下次启动会重开）';
+        lines.push(`  runtime    port ${rt.port} pid ${rt.pid}${statusNote}`);
       } else {
-        lines.push('  runtime    无（首次 login 会自动创建专用 Chrome profile）');
+        lines.push('  runtime    无（首次 login 会自动创建专用浏览器 profile）');
       }
       lines.push(`  profile    ${profileDir(io.env)}`);
-      let loginState = 'unknown（没有运行中的专用 Chrome）';
-      if (rt?.port) {
+      let loginState = 'unknown（没有运行中的专用浏览器）';
+      if (rt?.port && devtoolsAlive) {
         try {
           const cookies = await readCookies(rt.port, { timeoutMs: 2000 });
           if (!hasLoginCookie(cookies)) {
@@ -372,7 +405,7 @@ export const COMMANDS = {
       }
       lines.push(`  登录态     ${loginState}`);
       if (!chromePath) {
-        lines.push('', '未找到 Chrome：请安装 Google Chrome，或用 --chrome <path> 指定路径。');
+        lines.push('', MISSING_BROWSER_HINT.trim());
         io.stdout(lines.join('\n') + '\n');
         return 2;
       }
@@ -393,16 +426,18 @@ export const COMMANDS = {
 export function helpText() {
   const width = Math.max(...Object.keys(COMMANDS).map((k) => k.length));
   const lines = [
-    'dsh-boss-job — AI 辅助的 Boss 直聘筛岗工具',
+    'boss-job-agent (dsh-boss-job) — AI 辅助的 Boss 直聘筛岗工具',
     '',
     '用法：dsh-boss-job <command> [options]',
     '',
     '命令：',
     ...Object.entries(COMMANDS).map(([name, c]) => `  ${name.padEnd(width)}  ${c.describe}`),
     '',
-    '示例：dsh-boss-job setup && dsh-boss-job login',
-    '      dsh-boss-job login --timeout 10   # 最多等 10 分钟扫码',
-    '      dsh-boss-job search --query 关键词A --pages 1 --json',
+    '示例：dsh-boss-job setup --host claude && dsh-boss-job login',
+    '      dsh-boss-job search --queries "关键词A,关键词B" --cities "杭州,上海" --pages 1',
+    '      dsh-boss-job filter --input <search.json>',
+    '      dsh-boss-job detail --input <filtered.json> --limit 15',
+    '      dsh-boss-job export --input <details.json> --evaluation <eval.json>',
   ];
   return lines.join('\n') + '\n';
 }

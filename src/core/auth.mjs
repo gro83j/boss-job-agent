@@ -88,11 +88,9 @@ export async function readCookies(port, { fetchImpl = fetch, timeoutMs = 3000 } 
   await cdp.open(version.webSocketDebuggerUrl, { timeoutMs });
   try {
     try {
-      // Browser-level domain supported by Chrome's browser target.
       const r = await cdp.send('Storage.getCookies', {}, { timeoutMs });
       return r?.cookies || [];
     } catch {
-      // Fallback for older Chrome builds: ask through a page session.
       const page = await ensurePage(port, { url: 'https://www.zhipin.com/' });
       const pageCdp = new CDP();
       await pageCdp.open(page.wsUrl, { timeoutMs });
@@ -112,7 +110,7 @@ export async function readCookies(port, { fetchImpl = fetch, timeoutMs = 3000 } 
   }
 }
 
-/** Navigate an existing (or new) zhipin page; used after reusing a running Chrome. */
+/** Navigate an existing (or new) zhipin page; used after reusing a running browser. */
 export async function goto(port, url) {
   const page = await ensurePage(port, { url: 'https://www.zhipin.com/' });
   const cdp = new CDP();
@@ -125,8 +123,9 @@ export async function goto(port, url) {
 }
 
 /**
- * Reuse the Chrome described by runtime.json when it is still reachable,
- * otherwise pick a port, launch the dedicated profile, and persist runtime.
+ * Reuse the browser described by runtime.json when it is still reachable,
+ * otherwise pick a port (honoring BOSS_JOB_PORT), launch the dedicated profile,
+ * and persist runtime.
  */
 export async function ensureChrome({ chromePath, env = process.env, url = 'https://www.zhipin.com/', fetchImpl = fetch } = {}) {
   const rt = readRuntime(env);
@@ -138,7 +137,8 @@ export async function ensureChrome({ chromePath, env = process.env, url = 'https
       clearRuntime(env);
     }
   }
-  const port = await pickPort();
+  const preferredPort = env?.BOSS_JOB_PORT ? env.BOSS_JOB_PORT : null;
+  const port = await pickPort({ preferredPort });
   const profileDir = profilePath(env);
   const { pid } = launchChrome({ chromePath, profileDir, port, url });
   await waitForDevtools(port, { fetchImpl });
