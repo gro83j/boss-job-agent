@@ -9,17 +9,17 @@ export function dataDir(env = process.env) {
   return env.BOSS_JOB_HOME || join(homedir(), '.dsh-boss-job');
 }
 
-/** Dedicated Chrome profile owned by this tool. */
+/** Dedicated Chrome/Edge profile owned by this tool. */
 export function profileDir(env = process.env) {
   return join(dataDir(env), 'chrome-profile');
 }
 
-/** One directory per crawl batch: jobs/<timestamp>/{NN.json, all.json}. */
+/** One directory per crawl batch: jobs/<timestamp>/{search,filtered,details}.json. */
 export function jobsDir(ts, env = process.env) {
   return join(dataDir(env), 'jobs', ts);
 }
 
-/** One directory per report batch: reports/<timestamp>/report.md. */
+/** One directory per report batch: reports/<timestamp>/report.{md,html,json}. */
 export function reportsDir(ts, env = process.env) {
   return join(dataDir(env), 'reports', ts);
 }
@@ -29,7 +29,22 @@ export function prefsFile(env = process.env) {
   return join(dataDir(env), 'preferences.json');
 }
 
-/** Chrome PID / CDP endpoint / profile path for the live instance. */
+/** Local Markdown/plain-text resume for resume-aware scoring and tailored greetings. */
+export function resumeFile(env = process.env) {
+  return join(dataDir(env), 'resume.md');
+}
+
+/** Structured candidate Q&A baseline (availability, salary, highlights, bottom lines). */
+export function qaFile(env = process.env) {
+  return join(dataDir(env), 'qa.json');
+}
+
+/** Persistent job tracker for daily incremental deduplication and application status. */
+export function trackerFile(env = process.env) {
+  return join(dataDir(env), 'tracker.json');
+}
+
+/** Browser PID / CDP endpoint / profile path for the live instance. */
 export function runtimeFile(env = process.env) {
   return join(dataDir(env), 'runtime.json');
 }

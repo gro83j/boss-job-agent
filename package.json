@@ -1,7 +1,7 @@
 {
   "name": "dsh-boss-job",
-  "version": "0.6.5",
-  "description": "AI-assisted Boss直聘 job screening & market-backed career diagnosis agent: Skill + MCP + CLI for Claude Code, Cursor, Codex & DSH",
+  "version": "0.7.0",
+  "description": "AI-assisted Boss直聘 job screening, resume-matched scoring, HTML shortlist & daily dedup agent: Skill + MCP + CLI for Claude Code, Cursor, Codex & DSH",
   "type": "module",
   "main": "./src/index.mjs",
   "exports": {

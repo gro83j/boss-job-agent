@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { findChrome, waitForDevtools } from './core/chrome.mjs';
 import { ensureChrome, goto, hasLoginCookie, LOGIN_URL, pageRequiresLogin, readCookies } from './core/auth.mjs';
@@ -12,6 +12,8 @@ import { fetchDetails } from './core/detail.mjs';
 import { loadPrefs, mergePrefs, savePrefs } from './core/prefs.mjs';
 import { applyFilters } from './core/filter.mjs';
 import { summarizeMarket } from './core/market.mjs';
+import { loadCandidateProfile, loadQa, mergeQa, saveQa, saveResume } from './core/resume.mjs';
+import { getTrackerStats, importStatuses, listTrackedJobs, loadTracker, markJobStatus, recordSeen } from './core/tracker.mjs';
 import { exportReport } from './core/report.mjs';
 import { dataDir, jobsDir, reportsDir } from './core/paths.mjs';
 import { readRuntime } from './core/runtime.mjs';
@@ -33,7 +35,7 @@ export const TOOLS = [
   },
   {
     name: 'boss_search',
-    description: '按关键词搜索 Boss 直聘职位列表，落盘完整 JSON，并返回 file 路径、客观行情统计 marketSummary（薪资中位数/经验学历门槛/活跃占比/风险信号）与精简岗位卡片',
+    description: '按关键词搜索 Boss 直聘职位列表，支持 onlyNew 每日增量去重，落盘 JSON 并返回 file 路径、marketSummary 行情统计与精简卡片',
     inputSchema: {
       type: 'object',
       properties: {
@@ -42,6 +44,7 @@ export const TOOLS = [
         cities: { type: 'array', items: { type: 'string' }, description: '多个城市名或 code（国内城市，支持跨地区）' },
         city: { type: 'string', description: '单个城市名或 code（兼容旧调用）' },
         pages: { type: 'number', description: '每个关键词页数，默认 1，最大 3' },
+        onlyNew: { type: 'boolean', description: '为 true 时只返回历史上未抓取过的新岗位（每日增量去重）' },
       },
     },
   },
@@ -85,14 +88,53 @@ export const TOOLS = [
     },
   },
   {
+    name: 'boss_resume_get',
+    description: '读取本地候选人简历（resume.md）与问答底稿（qa.json），用于简历感知打分与定制开场白',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'boss_resume_set',
+    description: '写入本地简历（resume 文本或 fromFile 文件路径）和/或合并候选人问答底稿（qa）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        resume: { type: 'string', description: '简历纯文本或 Markdown 正文' },
+        fromFile: { type: 'string', description: '从本地文件路径导入简历文本' },
+        qa: {
+          type: 'object',
+          description: '候选人问答底稿片段：{ currentStatus, availability, expectedSalary, leaveReason, highlights[], bottomLines[], customFaq{} }',
+        },
+      },
+    },
+  },
+  {
+    name: 'boss_track',
+    description: '管理本地岗位追踪库（tracker.json）：查看统计、列出岗位、标记 applied/ignored/interview/seen，或导入 HTML 报告导出的状态 JSON',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['stats', 'list', 'mark', 'import'], description: '默认 stats' },
+        status: { type: 'string', enum: ['seen', 'applied', 'ignored', 'interview'], description: 'mark 时的目标状态，或 list 时的过滤状态' },
+        ids: { type: 'array', items: { type: 'string' }, description: 'mark 时的岗位 id 列表' },
+        note: { type: 'string', description: 'mark 时的可选备注' },
+        limit: { type: 'number', description: 'list 时最大返回条数，默认 50' },
+        file: { type: 'string', description: 'import 时的状态 JSON 文件路径' },
+        statuses: { type: 'object', description: 'import 时直接传入 { [jobId]: status }' },
+      },
+    },
+  },
+  {
     name: 'boss_export',
-    description: '把已抓取岗位与 AI 评分渲染成 Markdown 报告（强烈推荐传 input 文件路径而非完整 jobs 数组）',
+    description: '把已抓取岗位与 AI 评分（含定制开场白 greeting 与短板 missingSkills）渲染成 Markdown + 单文件交互式 HTML 报告',
     inputSchema: {
       type: 'object',
       properties: {
         input: { type: 'string', description: 'details.json 或 filtered.json 的本地路径（推荐，省 Token）' },
         jobs: { type: 'array', items: { type: 'object' }, description: '直接传入岗位数组（兼容旧调用）' },
-        evaluation: { type: 'object', description: '{ [jobId]: { fit, reachability, growth, risk, score, reason } }' },
+        evaluation: {
+          type: 'object',
+          description: '{ [jobId]: { fit, reachability, growth, risk, score, reason, greeting?, missingSkills?, riskFlags? } }',
+        },
         outDir: { type: 'string' },
       },
     },
@@ -140,6 +182,8 @@ function compactSearchJob(j) {
     url: j.url,
     searchQuery: j.searchQuery,
     searchCity: j.searchCity,
+    isNew: j.isNew,
+    trackStatus: j.trackStatus,
   };
 }
 
@@ -276,19 +320,27 @@ const MCP_TOOL_HANDLERS = {
           }
         }
       }
+      const tracked = recordSeen(jobs, env);
+      const onlyNew = args.onlyNew === true;
+      const outputJobs = onlyNew ? tracked.fresh : tracked.annotated;
+
       const dir = jobsDir(timestamp(), env);
       mkdirSync(dir, { recursive: true });
       const suffix = queries.length > 1 ? `-${queries.length}q` : '';
       const file = join(dir, `search-${safeName(queries[0])}${suffix}.json`);
-      writeFileSync(file, JSON.stringify(jobs, null, 2) + '\n', 'utf8');
+      writeFileSync(file, JSON.stringify(outputJobs, null, 2) + '\n', 'utf8');
       return {
-        count: jobs.length,
+        count: outputJobs.length,
+        totalFetched: tracked.totalCount,
+        freshCount: tracked.freshCount,
+        skippedSeenCount: onlyNew ? tracked.seenCount : 0,
+        onlyNew,
         file,
         cities: resolved.map((c) => c.name),
         queries,
         warnings,
-        marketSummary: summarizeMarket(jobs),
-        jobs: jobs.map(compactSearchJob),
+        marketSummary: summarizeMarket(outputJobs),
+        jobs: outputJobs.map(compactSearchJob),
       };
     } finally {
       session.cdp.close();
@@ -381,6 +433,53 @@ const MCP_TOOL_HANDLERS = {
     return { saved, prefs: next };
   },
 
+  async boss_resume_get(_args, ctx) {
+    return loadCandidateProfile(envOf(ctx));
+  },
+
+  async boss_resume_set(args, ctx) {
+    const env = envOf(ctx);
+    const result = {};
+    if (args.fromFile) {
+      const text = readFileSync(String(args.fromFile), 'utf8');
+      result.resumeFile = saveResume(text, env);
+      result.resumeChars = text.trim().length;
+    } else if (typeof args.resume === 'string') {
+      result.resumeFile = saveResume(args.resume, env);
+      result.resumeChars = args.resume.trim().length;
+    }
+    if (args.qa && typeof args.qa === 'object') {
+      const merged = mergeQa(loadQa(env), args.qa);
+      result.qaFile = saveQa(merged, env);
+      result.qa = merged;
+    }
+    if (!result.resumeFile && !result.qaFile) {
+      throw new Error('请至少传入 resume、fromFile 或 qa 其中之一');
+    }
+    return result;
+  },
+
+  async boss_track(args, ctx) {
+    const env = envOf(ctx);
+    const action = args.action || (args.ids && args.status ? 'mark' : args.file || args.statuses ? 'import' : 'stats');
+    if (action === 'mark') {
+      return markJobStatus(args.ids || [], String(args.status || ''), { note: args.note, env });
+    }
+    if (action === 'import') {
+      const payload = args.file ? JSON.parse(readFileSync(String(args.file), 'utf8')) : args.statuses;
+      return importStatuses(payload, { env });
+    }
+    const tracker = loadTracker(env);
+    const stats = getTrackerStats(tracker);
+    if (action === 'list') {
+      return {
+        stats,
+        items: listTrackedJobs(tracker, { status: args.status || null, limit: args.limit || 50 }),
+      };
+    }
+    return { stats };
+  },
+
   async boss_export(args, ctx) {
     const env = envOf(ctx);
     let jobs = [];
@@ -402,7 +501,14 @@ const MCP_TOOL_HANDLERS = {
       evaluation: args.evaluation || {},
       generatedAt: new Date().toISOString().slice(0, 10),
     });
-    return { report, count: jobs.length, rejectedCount: rejected.length };
+    const reportDir = dirname(report);
+    return {
+      report,
+      htmlReport: join(reportDir, 'report.html'),
+      jsonReport: join(reportDir, 'report.json'),
+      count: jobs.length,
+      rejectedCount: rejected.length,
+    };
   },
 };
 

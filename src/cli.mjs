@@ -14,6 +14,8 @@ import { fetchDetails } from './core/detail.mjs';
 import { loadPrefs } from './core/prefs.mjs';
 import { applyFilters } from './core/filter.mjs';
 import { formatMarketSummary, summarizeMarket } from './core/market.mjs';
+import { loadCandidateProfile, saveResume } from './core/resume.mjs';
+import { getTrackerStats, importStatuses, listTrackedJobs, loadTracker, markJobStatus, recordSeen } from './core/tracker.mjs';
 import { exportReport } from './core/report.mjs';
 import { claudeMcpAddCommand, installSkill, mcpConfigSnippet } from './core/setup.mjs';
 import { startStdio } from './mcp.mjs';
@@ -131,12 +133,12 @@ export const COMMANDS = {
     },
   },
   search: {
-    describe: '搜索职位列表（支持多个城市 × 多个关键词）',
+    describe: '搜索职位列表（支持多城市×多关键词与 --only-new 增量去重）',
     run: async (args, io) => {
       const flags = parseFlags(args);
       const queries = splitList(flags.queries || flags.query);
       if (!queries.length) {
-        io.stderr('用法：dsh-boss-job search --queries "关键词A,关键词B" --cities "城市A,城市B" [--pages 1] [--json]\n');
+        io.stderr('用法：dsh-boss-job search --queries "关键词A,关键词B" --cities "城市A,城市B" [--pages 1] [--only-new] [--json]\n');
         return 1;
       }
       const prefs = loadPrefs(io.env, { warn: (m) => io.stderr(`[warn] ${m}\n`) });
@@ -196,17 +198,24 @@ export const COMMANDS = {
           }
         }
         for (const warning of warnings) io.stderr(`[warn] ${warning}\n`);
+        const tracked = recordSeen(jobs, io.env, { warn: (m) => io.stderr(`[warn] ${m}\n`) });
+        const onlyNew = Boolean(flags['only-new'] || flags.onlyNew);
+        const outputJobs = onlyNew ? tracked.fresh : tracked.annotated;
+
         const dir = join(jobsDir(timestamp(), io.env));
         mkdirSync(dir, { recursive: true });
         const suffix = queries.length > 1 ? `-${queries.length}q` : '';
         const file = join(dir, `search-${safeName(queries[0])}${suffix}.json`);
-        writeFileSync(file, JSON.stringify(jobs, null, 2) + '\n', 'utf8');
+        writeFileSync(file, JSON.stringify(outputJobs, null, 2) + '\n', 'utf8');
         if (flags.json) {
-          io.stdout(JSON.stringify(jobs) + '\n');
+          io.stdout(JSON.stringify(outputJobs) + '\n');
         } else {
-          io.stdout(`${table(jobs)}\n共 ${jobs.length} 条（${queries.length} 个关键词 × ${resolved.length} 个城市），已保存到 ${file}\n`);
+          const dedupNote = onlyNew
+            ? `（--only-new 过滤掉 ${tracked.seenCount} 条历史已看岗位）`
+            : `（其中新发现 ${tracked.freshCount} 条，历史已看 ${tracked.seenCount} 条）`;
+          io.stdout(`${table(outputJobs)}\n共 ${outputJobs.length} 条${dedupNote}，已保存到 ${file}\n`);
         }
-        return jobs.length ? 0 : 4;
+        return outputJobs.length ? 0 : 4;
       } catch (err) {
         if (err && err.name === 'LoginRequiredError') {
           io.stderr(`${err.message}\n`);
@@ -234,6 +243,85 @@ export const COMMANDS = {
       } else {
         io.stdout(formatMarketSummary(summary) + '\n');
       }
+      return 0;
+    },
+  },
+  resume: {
+    describe: '查看或导入本地简历（resume.md）与候选人问答底稿（qa.json）',
+    run: async (args, io) => {
+      const flags = parseFlags(args);
+      const sub = args[0] && !args[0].startsWith('--') ? args[0] : 'show';
+      if (sub === 'import' || flags.file) {
+        const src = flags.file ? String(flags.file) : '';
+        if (!src) {
+          io.stderr('用法：dsh-boss-job resume import --file <resume.md|txt>\n');
+          return 1;
+        }
+        const content = readFileSync(src, 'utf8');
+        const saved = saveResume(content, io.env);
+        io.stdout(`简历已导入本地（${content.length} 字）：${saved}\n`);
+        return 0;
+      }
+      const profile = loadCandidateProfile(io.env, { warn: (m) => io.stderr(`[warn] ${m}\n`) });
+      if (flags.json) {
+        io.stdout(JSON.stringify(profile, null, 2) + '\n');
+        return 0;
+      }
+      io.stdout(`本地简历：${profile.hasResume ? `已配置（${profile.resumeChars} 字，${profile.resumeFile}）` : `未配置（可用 resume import --file <path> 导入）`}\n`);
+      io.stdout(`问答底稿：${profile.hasQa ? profile.qaFile : '未配置（可在 AI 访谈中通过 boss_resume_set 写入）'}\n`);
+      return 0;
+    },
+  },
+  track: {
+    describe: '查看或更新岗位追踪状态（seen/applied/ignored/interview，支持导入 HTML 状态 JSON）',
+    run: async (args, io) => {
+      const flags = parseFlags(args);
+      if (flags.import) {
+        const payload = JSON.parse(readFileSync(String(flags.import), 'utf8'));
+        const res = importStatuses(payload, { env: io.env, warn: (m) => io.stderr(`[warn] ${m}\n`) });
+        if (flags.json) {
+          io.stdout(JSON.stringify(res) + '\n');
+        } else {
+          io.stdout(`已同步 ${res.updatedCount} 条状态（跳过 ${res.skippedCount} 条），写入 ${res.file}\n`);
+        }
+        return 0;
+      }
+      if (flags.ids && flags.status) {
+        const ids = splitList(flags.ids);
+        const res = markJobStatus(ids, String(flags.status), {
+          note: flags.note !== undefined ? String(flags.note) : undefined,
+          env: io.env,
+          warn: (m) => io.stderr(`[warn] ${m}\n`),
+        });
+        if (flags.json) {
+          io.stdout(JSON.stringify(res) + '\n');
+        } else {
+          io.stdout(`已将 ${res.count} 个岗位标记为 ${res.status}，写入 ${res.file}\n`);
+        }
+        return 0;
+      }
+      const tracker = loadTracker(io.env, { warn: (m) => io.stderr(`[warn] ${m}\n`) });
+      const stats = getTrackerStats(tracker);
+      if (flags.list) {
+        const statusFilter = typeof flags.status === 'string' ? flags.status : null;
+        const limit = flags.limit ? Number(flags.limit) : 50;
+        const items = listTrackedJobs(tracker, { status: statusFilter, limit });
+        if (flags.json) {
+          io.stdout(JSON.stringify({ stats, items }, null, 2) + '\n');
+          return 0;
+        }
+        const header = ['状态', '岗位', '公司', '薪资', 'id'].join('\t');
+        const rows = items.map((j) => [j.status, j.title || '-', j.company || '-', j.salary || '-', j.id].join('\t'));
+        io.stdout(`${[header, ...rows].join('\n')}\n共 ${items.length} 条\n`);
+        return 0;
+      }
+      if (flags.json) {
+        io.stdout(JSON.stringify(stats, null, 2) + '\n');
+        return 0;
+      }
+      io.stdout(
+        `岗位追踪统计：总计 ${stats.total} | 已看(seen) ${stats.seen} | 已投(applied) ${stats.applied} | 约面(interview) ${stats.interview} | 忽略(ignored) ${stats.ignored}\n`,
+      );
       return 0;
     },
   },
@@ -327,7 +415,7 @@ export const COMMANDS = {
     },
   },
   export: {
-    describe: '把筛选结果渲染成 Markdown 报告',
+    describe: '把筛选结果渲染成 Markdown + 单文件交互式 HTML 报告',
     run: async (args, io) => {
       const flags = parseFlags(args);
       const inputFile = flags.input || flags.in;
@@ -351,7 +439,8 @@ export const COMMANDS = {
         evaluation,
         generatedAt: new Date().toISOString().slice(0, 10),
       });
-      io.stdout(`报告已写入 ${mdPath}\n`);
+      const htmlPath = join(dirname(mdPath), 'report.html');
+      io.stdout(`Markdown 报告：${mdPath}\n交互式网页报告：${htmlPath}\n`);
       return 0;
     },
   },
@@ -446,7 +535,7 @@ export const COMMANDS = {
 export function helpText() {
   const width = Math.max(...Object.keys(COMMANDS).map((k) => k.length));
   const lines = [
-    'boss-job-agent (dsh-boss-job) — AI 辅助的 Boss 直聘筛岗与行情摸底工具',
+    'boss-job-agent (dsh-boss-job) — AI 辅助的 Boss 直聘筛岗、简历匹配与行情摸底工具',
     '',
     '用法：dsh-boss-job <command> [options]',
     '',
@@ -454,11 +543,13 @@ export function helpText() {
     ...Object.entries(COMMANDS).map(([name, c]) => `  ${name.padEnd(width)}  ${c.describe}`),
     '',
     '示例：dsh-boss-job setup --host claude && dsh-boss-job login',
-    '      dsh-boss-job search --queries "关键词A,关键词B" --cities "杭州,上海" --pages 1',
+    '      dsh-boss-job resume import --file my-resume.md',
+    '      dsh-boss-job search --queries "关键词A,关键词B" --cities "杭州,上海" --only-new',
     '      dsh-boss-job market --input <search.json>',
     '      dsh-boss-job filter --input <search.json>',
     '      dsh-boss-job detail --input <filtered.json> --limit 15',
     '      dsh-boss-job export --input <details.json> --evaluation <eval.json>',
+    '      dsh-boss-job track --status applied --ids <id1,id2>',
   ];
   return lines.join('\n') + '\n';
 }

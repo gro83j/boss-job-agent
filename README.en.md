@@ -7,114 +7,75 @@
 
 > [中文文档](README.md) · The npm package & DSH bundle identifier remains `dsh-boss-job` for seamless backwards compatibility.
 
-An open-source AI job-screening and market-probing agent for **Boss直聘 (Boss Zhipin)** — works out of the box with **Claude Code, Cursor, Codex, DSH**, or standalone via CLI:
-- **Already have a target role**: preference interview → real Chrome/Edge collection → hard filtering & AI JD scoring → ranked shortlist report;
-- **Still exploring directions**: built-in China job-market knowledge base (city industry clusters, hiring channel fit, red-flag patterns) + live Boss Zhipin market probing with deterministic stats (`marketSummary`) so you decide with real market data instead of guesswork.
+An open-source AI job-screening, resume-matching, and market-probing agent for **Boss直聘 (Boss Zhipin)** — works out of the box with **Claude Code, Cursor, Codex, DSH**, or standalone via CLI.
 
-> 🎥 *Demo GIF coming soon (preference interview / market probe → real browser collection → hard filter & AI scoring → actionable shortlist)*
+> 🎥 *Demo GIF coming soon (preference & resume setup → real browser collection → resume-aware scoring → interactive offline HTML shortlist with one-click greeting copy)*
 
 ```text
 Your AI Host (Claude Code / Cursor / Codex / DSH)
-        │  China market diagnosis / preference interview / scoring via SKILL.md
-        │  8 MCP tools (file-backed for low token usage) or CLI
+        │  China market diagnosis / preference interview / resume-aware scoring
+        │  11 MCP tools (file-backed for low token usage) or CLI
         ▼
   boss-job-agent (Node ≥ 20, zero runtime deps, npm: dsh-boss-job)
-        ├─ Launches an isolated Chrome / Edge profile (never touches your daily browser)
-        ├─ Reuses your real session over CDP → plaintext salaries via same-origin API
-        └─ Deterministic market stats → rate-limited JD fetch → filtering & report
+        ├─ Isolated Chrome / Edge profile (never touches your daily browser)
+        ├─ Native WebSocket CDP → same-origin API for plaintext salaries
+        ├─ Local resume.md / qa.json / tracker.json (daily incremental dedup)
+        └─ Market stats → rate-limited JD fetch → report.html + report.md
 ```
 
 ## Highlights
 
-- **Multi-host ready**: One zero-dependency core exposing **Skill**, **MCP Server (8 tools)**, and **CLI** for Claude Code, Cursor, Codex, DSH, and any MCP client.
-- **Market-backed career diagnosis (China context)**: 4-persona triage (students/grads, 1–3 yr switchers, 3+ yr / career gap, cross-city movers), city industry-cluster checks, hiring-channel guidance, and deterministic `marketSummary` (salary medians, experience/degree barriers, recruiter online ratio, outsourcing/sales red-flag counts).
-- **Zero runtime dependencies**: Pure Node.js ESM (≥ 20). No Playwright, no Puppeteer, no extra LLM API key required.
-- **Real browser, plaintext salaries**: Uses your own logged-in Chrome or Microsoft Edge profile over native WebSocket CDP to call Boss Zhipin's same-origin endpoint, bypassing PUA font obfuscation cleanly.
-- **Token-efficient MCP pipeline**: `boss_search` → `boss_filter` → `boss_detail` → `boss_export` persist full payloads locally and pass file paths between steps instead of flooding the model context.
-- **Zero hardcoded bias & safe read-only (current release)**: No preset city, industry, or salary defaults; 2.5–4.5s randomized intervals, ≤ 60 JDs per round, immediate circuit-breaker on CAPTCHA or repeated errors.
+- **Multi-host ready**: One zero-dependency core exposing **Skill**, **MCP Server (11 tools)**, and **CLI** for Claude Code, Cursor, Codex, DSH, and any MCP client.
+- **Resume-aware scoring & tailored greetings**: Keep your `resume.md` and `qa.json` strictly on local disk; your AI scores JDs against your actual background, surfaces skill gaps, and drafts tailored recruiter opening messages.
+- **Zero-dependency interactive HTML report**: Double-click `report.html` offline to filter, search, sort by score/salary/recruiter activity, expand JDs, **one-click copy greeting drafts**, and mark jobs as applied/ignored with JSON status export.
+- **Daily incremental deduplication (`--only-new` / `onlyNew`)**: Persists seen and applied jobs in `tracker.json` so daily runs only surface newly posted openings.
+- **Market-backed career diagnosis (China context)**: Built-in China job-market knowledge base + deterministic `marketSummary` stats to compare candidate directions using real Boss Zhipin listings.
+- **Zero runtime dependencies**: Pure Node.js ESM (≥ 20), Chrome & Microsoft Edge support, no Playwright/Puppeteer, no extra LLM API key.
 
 ## Quick Start
 
 Requires **Node.js ≥ 20** and **Google Chrome** or **Microsoft Edge**.
 
-### 1. Claude Code (recommended)
-
 ```bash
+# Claude Code (recommended)
 npx dsh-boss-job setup --host claude
 claude mcp add boss-job -- npx -y dsh-boss-job mcp
-```
 
-### 2. Cursor / Codex
-
-```bash
+# Cursor / Codex
 npx dsh-boss-job setup --host cursor   # or --host codex
-```
 
-Add the printed snippet to your host MCP config:
-
-```json
-{
-  "mcpServers": {
-    "boss-job": {
-      "command": "npx",
-      "args": ["-y", "dsh-boss-job", "mcp"]
-    }
-  }
-}
-```
-
-### 3. DSH (DeepSeek Harness)
-
-```bash
+# DSH (DeepSeek Harness)
 dsh plugin --profile desktop add dsh-boss-job
 ```
 
-### 4. Standalone CLI
+Standalone CLI workflow:
 
 ```bash
 npx dsh-boss-job doctor
 npx dsh-boss-job login
-npx dsh-boss-job search --queries "Product Manager,AI PM" --cities "Hangzhou,Shanghai" --pages 1
+npx dsh-boss-job resume import --file my-resume.md
+npx dsh-boss-job search --queries "Product Manager,AI PM" --cities "Hangzhou,Shanghai" --only-new
 npx dsh-boss-job market --input <search.json>
 npx dsh-boss-job filter --input <search.json>
 npx dsh-boss-job detail --input <filtered.json> --limit 15
 npx dsh-boss-job export --input <details.json> --evaluation <eval.json>
+npx dsh-boss-job track --status applied --ids <id1,id2>
 ```
 
-## CLI Reference
+## MCP Tools (11)
 
-| Command | Description |
-| --- | --- |
-| `doctor` | Check Node, Chrome/Edge, port, data directory, and login state |
-| `login [--timeout 5] [--chrome <path>]` | Launch dedicated browser and wait for `wt2` session cookie |
-| `search --queries "A,B" --cities "C1,C2" [--pages 1] [--json]` | Multi-city × multi-query search, persisted to JSON |
-| `market --input <search.json> [--json]` | Offline market stats (salary median, experience/degree distribution, risk signals) |
-| `filter --input <jobs.json> [--out <dir>] [--json]` | Deterministic filtering against `preferences.json` |
-| `detail --input <filtered.json> [--limit 15] [--json]` | Rate-limited JD fetcher (`--input`, `--ids`, or `--file`) |
-| `export --input <details.json> [--evaluation <eval.json>] [--out <dir>]` | Export Markdown + JSON screening report |
-| `setup [--host claude\|cursor\|codex\|dsh\|auto]` | Install Skill and print MCP setup instructions |
-| `mcp` | Start the stdio MCP server |
-
-## MCP Tools (8)
-
-`boss_doctor` · `boss_login` · `boss_search` (includes `marketSummary`) · `boss_filter` · `boss_detail` · `boss_prefs_get` · `boss_prefs_set` · `boss_export`
+`boss_doctor` · `boss_login` · `boss_search` · `boss_filter` · `boss_detail` · `boss_prefs_get` · `boss_prefs_set` · `boss_resume_get` · `boss_resume_set` · `boss_track` · `boss_export`
 
 ## Privacy & Compliance
 
-- All runtime data stays locally under `~/.dsh-boss-job/` (override via `BOSS_JOB_HOME`). No cloud upload, no telemetry.
-- Uses an isolated browser profile; never touches your daily Chrome/Edge profile.
-- For personal job-search assistance only. Please respect Boss Zhipin's Terms of Service.
-
-## FAQ
-
-- **Chrome not found?** Automatically falls back to Microsoft Edge. You can also set `CHROME_PATH` or pass `--chrome <path>`.
-- **Port conflict?** Windows reserved range 9201–9300 is skipped automatically; set `BOSS_JOB_PORT` (1024–65535) to pin a custom port.
+- All runtime data (resume, Q&A baseline, tracker, reports, browser profile) stays locally under `~/.dsh-boss-job/` (override via `BOSS_JOB_HOME`). No cloud upload, no telemetry.
+- Current release is strictly read-only, rate-limited (2.5–4.5s), and halts on security challenges. Please respect Boss Zhipin's Terms of Service.
 
 ## Roadmap
 
 - [x] **v0.6.0**: Chrome & Edge support, CLI/MCP parity fixes, new `boss_filter` tool, file-backed low-token MCP pipeline
 - [x] **v0.6.5**: Enhanced China job-market career diagnosis + `market` stats engine backed by live Boss Zhipin data
-- [ ] **v0.7.0**: Resume-aware scoring, tailored greeting drafts, zero-dependency interactive HTML report, daily incremental deduplication
+- [x] **v0.7.0**: Local resume/Q&A baseline, resume-aware scoring & tailored greetings, zero-dependency interactive HTML report, daily incremental deduplication & status tracking
 - [ ] **v0.8.0**: Safeguarded auto-greeting & AI-assisted recruiter chat (daily caps, randomized delays, human handoff for interviews/salary, CAPTCHA circuit breaker)
 
 ## Development

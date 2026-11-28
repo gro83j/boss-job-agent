@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dataDir, prefsFile } from '../src/core/paths.mjs';
@@ -13,9 +13,9 @@ test('--version 打印 package.json 版本', () => {
   assert.equal(out.trim(), pkg.version);
 });
 
-test('--help 列出 login/search/market/detail/filter/export/mcp/setup/doctor', () => {
+test('--help 列出全部核心命令（含 market/resume/track）', () => {
   const out = execFileSync(process.execPath, ['src/cli.mjs', '--help'], { encoding: 'utf8' });
-  for (const cmd of ['login', 'search', 'market', 'detail', 'filter', 'export', 'mcp', 'setup', 'doctor']) {
+  for (const cmd of ['login', 'search', 'market', 'resume', 'track', 'detail', 'filter', 'export', 'mcp', 'setup', 'doctor']) {
     assert.match(out, new RegExp(cmd));
   }
 });
@@ -27,8 +27,8 @@ test('dataDir 优先 BOSS_JOB_HOME', () => {
 
 test('parseFlags 支持 --key value、--key=value 与布尔开关', () => {
   assert.deepEqual(
-    parseFlags(['--input', 'a.json', '--limit=15', '--json']),
-    { input: 'a.json', limit: '15', json: true },
+    parseFlags(['--input', 'a.json', '--limit=15', '--only-new']),
+    { input: 'a.json', limit: '15', 'only-new': true },
   );
 });
 
@@ -42,7 +42,7 @@ test('readJobs 兼容数组、{jobs} 与 filter 产出的 {kept}', () => {
   assert.equal(readJobs(f2)[0].id, '2');
 });
 
-test('filter 与 export 支持 --input / --evaluation 与 --json', async () => {
+test('filter 与 export 支持 --input / --evaluation 并输出 report.md 与 report.html', async () => {
   const home = mkdtempSync(join(tmpdir(), 'bj-home-'));
   const env = { BOSS_JOB_HOME: home };
   const jobsFile = join(home, 'jobs.json');
@@ -56,7 +56,7 @@ test('filter 与 export 支持 --input / --evaluation 与 --json', async () => {
   );
   writeFileSync(
     evalFile,
-    JSON.stringify({ j1: { fit: 5, reachability: 4, growth: 4, risk: 1, score: 4.5, reason: '高度匹配' } }),
+    JSON.stringify({ j1: { fit: 5, reachability: 4, growth: 4, risk: 1, score: 4.5, reason: '高度匹配', greeting: '您好，想沟通此岗位。' } }),
   );
 
   let filterOut = '';
@@ -77,6 +77,8 @@ test('filter 与 export 支持 --input / --evaluation 与 --json', async () => {
   });
   assert.equal(code2, 0);
   assert.match(exportOut, /report\.md/);
+  assert.match(exportOut, /report\.html/);
+  assert.ok(existsSync(join(outDir, 'report.html')));
   const md = readFileSync(join(outDir, 'report.md'), 'utf8');
   assert.match(md, /4\.5 · 高度匹配/);
 });
@@ -106,6 +108,29 @@ test('market 命令支持 Markdown 与 --json 离线统计', async () => {
   const parsed = JSON.parse(jsonOut);
   assert.equal(parsed.total, 1);
   assert.equal(parsed.groups[0].salary.minMedian, 15000);
+});
+
+test('resume 与 track 命令支持导入简历、标记状态与查询统计', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'bj-rt-'));
+  const env = { BOSS_JOB_HOME: home };
+  const sampleResume = join(home, 'my.md');
+  writeFileSync(sampleResume, '# 个人简历\n3 年财务分析经验');
+
+  let out1 = '';
+  assert.equal(await main(['resume', 'import', '--file', sampleResume], { env, stdout: (s) => { out1 += s; }, stderr: () => {} }), 0);
+  assert.match(out1, /简历已导入本地/);
+
+  let out2 = '';
+  assert.equal(await main(['resume', 'show', '--json'], { env, stdout: (s) => { out2 += s; }, stderr: () => {} }), 0);
+  assert.equal(JSON.parse(out2).hasResume, true);
+
+  let out3 = '';
+  assert.equal(await main(['track', '--status', 'applied', '--ids', 'id1,id2'], { env, stdout: (s) => { out3 += s; }, stderr: () => {} }), 0);
+  assert.match(out3, /标记为 applied/);
+
+  let out4 = '';
+  assert.equal(await main(['track', '--json'], { env, stdout: (s) => { out4 += s; }, stderr: () => {} }), 0);
+  assert.equal(JSON.parse(out4).applied, 2);
 });
 
 test('detail 缺少参数时提示 --input 与 --limit 用法', async () => {

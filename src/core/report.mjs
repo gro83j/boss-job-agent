@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { renderHtmlReport } from './report-html.mjs';
 
 const esc = (value) => String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
 const riskText = (risk) => (typeof risk === 'number' ? `${risk}/5` : '未评分');
@@ -19,7 +20,7 @@ function table(rows) {
   ].join('\n');
 }
 
-function splitMainAndRest(scored) {
+export function splitMainAndRest(scored) {
   const numericScores = scored
     .map((s) => s.ev?.score)
     .filter((v) => typeof v === 'number' && !Number.isNaN(v));
@@ -40,6 +41,24 @@ function splitMainAndRest(scored) {
     }
   }
   return { main, rest };
+}
+
+function greetingBlocks(items) {
+  const withNotes = items.filter(({ ev }) => ev && (ev.greeting || (Array.isArray(ev.missingSkills) && ev.missingSkills.length)));
+  if (!withNotes.length) return [];
+  const out = ['', '### 主投定制打招呼话术与短板提示', ''];
+  for (const { job, ev } of withNotes) {
+    out.push(`#### ${esc(job.title)} @ ${esc(job.company)}（${esc(job.salary || job.salaryRaw || '未知')}）`);
+    if (Array.isArray(ev.missingSkills) && ev.missingSkills.length) {
+      out.push(`- **简历待补短板**：${ev.missingSkills.map(esc).join('、')}`);
+    }
+    if (ev.greeting) {
+      out.push(`- **建议开场白**：`);
+      out.push(`  > ${String(ev.greeting).replace(/\r?\n/g, '\n  > ').trim()}`);
+    }
+    out.push('');
+  }
+  return out;
 }
 
 export function renderReport({
@@ -75,6 +94,7 @@ export function renderReport({
     `## 主投（${main.length}）`,
     '',
     main.length ? table(main.map(jobRow)) : '无。',
+    ...greetingBlocks(main),
     '',
   ];
 
@@ -97,7 +117,7 @@ export function renderReport({
     '---',
     '免责声明：',
     '1. 数据来自 Boss 直聘公开页面，仅用于个人求职筛选，请遵守平台条款与 robots 约定。',
-    '2. 评分由宿主 AI 依据 JD 生成，可能存在误判，投递前请自行核对岗位详情。',
+    '2. 评分与打招呼话术由宿主 AI 依据 JD 与本地简历生成，可能存在误判，投递前请自行核对岗位详情。',
     '3. 本版本严格只读，不自动打招呼、不投递、不修改账号状态。',
     '',
   );
@@ -106,14 +126,30 @@ export function renderReport({
 
 export function exportReport({ outDir, format = 'md', ...data }) {
   mkdirSync(outDir, { recursive: true });
-  const md = renderReport(data);
+  const generatedAt = data.generatedAt || new Date().toISOString().slice(0, 10);
+  const jobs = data.jobs || [];
+  const evaluation = data.evaluation || {};
+  const rejected = data.rejected || [];
+  const prefs = data.prefs || {};
+
+  const scored = jobs.map((job, index) => ({ job, ev: evaluation[job.id], index }));
+  scored.sort((a, b) => (b.ev?.score ?? -1) - (a.ev?.score ?? -1) || a.index - b.index);
+  const { main, rest } = splitMainAndRest(scored);
+
+  const md = renderReport({ prefs, jobs, evaluation, rejected, generatedAt });
+  const html = renderHtmlReport({ prefs, main, rest, rejected, generatedAt });
   const mdPath = join(outDir, 'report.md');
+  const htmlPath = join(outDir, 'report.html');
   const jsonPath = join(outDir, 'report.json');
+
   writeFileSync(mdPath, md, 'utf8');
+  writeFileSync(htmlPath, html, 'utf8');
   writeFileSync(
     jsonPath,
-    JSON.stringify({ generatedAt: data.generatedAt, evaluation: data.evaluation || {}, jobs: data.jobs || [] }, null, 2) + '\n',
+    JSON.stringify({ generatedAt, evaluation, jobs, rejected }, null, 2) + '\n',
     'utf8',
   );
-  return format === 'json' ? jsonPath : mdPath;
+  if (format === 'json') return jsonPath;
+  if (format === 'html') return htmlPath;
+  return mdPath;
 }
