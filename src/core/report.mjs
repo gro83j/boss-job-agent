@@ -28,7 +28,6 @@ export function splitMainAndRest(scored) {
     return { main: scored.slice(0, 8), rest: scored.slice(8) };
   }
   const maxScore = Math.max(...numericScores);
-  // Supports both the standard 5-point rubric (threshold 3.5) and legacy 100-point scores (threshold 70).
   const threshold = maxScore > 5 ? 70 : 3.5;
   const main = [];
   const rest = [];
@@ -53,7 +52,7 @@ function greetingBlocks(items) {
       out.push(`- **简历待补短板**：${ev.missingSkills.map(esc).join('、')}`);
     }
     if (ev.greeting) {
-      out.push(`- **建议开场白**：`);
+      out.push('- **建议开场白**：');
       out.push(`  > ${String(ev.greeting).replace(/\r?\n/g, '\n  > ').trim()}`);
     }
     out.push('');
@@ -116,9 +115,9 @@ export function renderReport({
     '',
     '---',
     '免责声明：',
-    '1. 数据来自 Boss 直聘公开页面，仅用于个人求职筛选，请遵守平台条款与 robots 约定。',
+    '1. 数据来自 Boss 直聘公开页面，仅用于个人求职筛选，请遵守平台条款与用户协议。',
     '2. 评分与打招呼话术由宿主 AI 依据 JD 与本地简历生成，可能存在误判，投递前请自行核对岗位详情。',
-    '3. 本版本严格只读，不自动打招呼、不投递、不修改账号状态。',
+    '3. 默认只读；如需使用打招呼投递或 AI 辅助回复，须由使用者显式确认并受每日上限与敏感议题人工接管保护。',
     '',
   );
   return lines.join('\n');

@@ -14,6 +14,8 @@ import { applyFilters } from './core/filter.mjs';
 import { summarizeMarket } from './core/market.mjs';
 import { loadCandidateProfile, loadQa, mergeQa, saveQa, saveResume } from './core/resume.mjs';
 import { getTrackerStats, importStatuses, listTrackedJobs, loadTracker, markJobStatus, recordSeen } from './core/tracker.mjs';
+import { executeApply, planApply } from './core/apply.mjs';
+import { fetchInbox, readThread, sendChatReply } from './core/chat.mjs';
 import { exportReport } from './core/report.mjs';
 import { dataDir, jobsDir, reportsDir } from './core/paths.mjs';
 import { readRuntime } from './core/runtime.mjs';
@@ -89,7 +91,7 @@ export const TOOLS = [
   },
   {
     name: 'boss_resume_get',
-    description: '读取本地候选人简历（resume.md）与问答底稿（qa.json），用于简历感知打分与定制开场白',
+    description: '读取本地候选人简历（resume.md）与问答底稿（qa.json），用于简历感知打分、定制开场白与 HR 沟通草稿',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -139,6 +141,75 @@ export const TOOLS = [
       },
     },
   },
+  {
+    name: 'boss_apply_plan',
+    description: '只读预演自动打招呼计划：结合 tracker.json 去重、按评分阈值与今日剩余配额生成待投清单（绝不点击发送）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        input: { type: 'string', description: 'report.json / details.json / filtered.json 路径' },
+        evaluation: { type: 'object', description: '可选：评分与定制开场白映射 { [jobId]: { score, greeting } }' },
+        minScore: { type: 'number', description: '最低投递分（默认读取 safety.json，通常 3.5）' },
+        limit: { type: 'number', description: '本次最多计划数量，默认 10' },
+      },
+      required: ['input'],
+    },
+  },
+  {
+    name: 'boss_apply_run',
+    description: '执行已确认的自动打招呼投递（必须传 confirm=true；内置每日上限、8–15s 随机间隔、防重检测与风控熔断）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        input: { type: 'string', description: 'report.json / details.json 路径' },
+        ids: { type: 'array', items: { type: 'string' }, description: '可选：限定只投这些已确认的 jobId' },
+        greetings: { type: 'object', description: '可选：{ [jobId]: "定制开场白" }' },
+        minScore: { type: 'number', description: '最低投递分阈值' },
+        limit: { type: 'number', description: '本次最多投递数量，默认 10' },
+        confirm: { type: 'boolean', description: '安全确认开关：必须为 true 才会真正点击立即沟通，否则只返回预演计划' },
+      },
+      required: ['input'],
+    },
+  },
+  {
+    name: 'boss_chat_inbox',
+    description: '读取 Boss 直聘聊天收件箱并自动按敏感规则分流（标出哪些 HR 回复涉及面试/谈薪/隐私需真人接管）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        unreadOnly: { type: 'boolean', description: '是否仅返回未读会话，默认 false' },
+        limit: { type: 'number', description: '最多返回条数，默认 20，最大 50' },
+      },
+    },
+  },
+  {
+    name: 'boss_chat_thread',
+    description: '打开指定 HR 的聊天窗口读取最近消息与分流判定（不发送任何消息）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bossName: { type: 'string', description: 'HR 姓名关键词' },
+        company: { type: 'string', description: '公司名关键词' },
+        index: { type: 'number', description: '或直接按收件箱序号（0 起）打开' },
+      },
+    },
+  },
+  {
+    name: 'boss_chat_reply',
+    description: '向指定 HR 发送回复（默认预演不发；传 confirm=true 才发；若 HR 最新消息触发面试/谈薪/隐私等人工接管规则会自动拦截，除非显式 confirmHandoff=true）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bossName: { type: 'string', description: 'HR 姓名关键词' },
+        company: { type: 'string', description: '公司名关键词' },
+        index: { type: 'number', description: '或按收件箱序号（0 起）定位' },
+        text: { type: 'string', description: '准备发送的回复正文' },
+        confirm: { type: 'boolean', description: '为 true 时真正执行发送；默认 false 仅预演' },
+        confirmHandoff: { type: 'boolean', description: '仅当用户已亲自确认敏感议题回复内容时才设为 true' },
+      },
+      required: ['text'],
+    },
+  },
 ];
 
 const envOf = (ctx) => ctx.env || process.env;
@@ -155,12 +226,13 @@ function safeName(value) {
 
 function readJobsPayload(file) {
   const parsed = JSON.parse(readFileSync(String(file), 'utf8'));
-  if (Array.isArray(parsed)) return { jobs: parsed, rejected: [] };
+  if (Array.isArray(parsed)) return { jobs: parsed, rejected: [], evaluation: {} };
+  const evaluation = parsed.evaluation && typeof parsed.evaluation === 'object' ? parsed.evaluation : {};
   if (Array.isArray(parsed.kept)) {
-    return { jobs: parsed.kept, rejected: Array.isArray(parsed.rejected) ? parsed.rejected : [] };
+    return { jobs: parsed.kept, rejected: Array.isArray(parsed.rejected) ? parsed.rejected : [], evaluation };
   }
   if (Array.isArray(parsed.jobs)) {
-    return { jobs: parsed.jobs, rejected: Array.isArray(parsed.rejected) ? parsed.rejected : [] };
+    return { jobs: parsed.jobs, rejected: Array.isArray(parsed.rejected) ? parsed.rejected : [], evaluation };
   }
   throw new Error(`无法从 ${file} 读出职位数组`);
 }
@@ -284,7 +356,7 @@ const MCP_TOOL_HANDLERS = {
     const session = await openSession({
       chromePath,
       env,
-      url: '[https://www.zhipin.com/web/geek/jobs](https://www.zhipin.com/web/geek/jobs)',
+      url: 'https://www.zhipin.com/web/geek/jobs',
     });
     try {
       const cookies = await readCookies(session.port);
@@ -509,6 +581,113 @@ const MCP_TOOL_HANDLERS = {
       count: jobs.length,
       rejectedCount: rejected.length,
     };
+  },
+
+  async boss_apply_plan(args, ctx) {
+    const env = envOf(ctx);
+    if (!args.input) throw new Error('input 不能为空');
+    const { jobs, evaluation: fileEval } = readJobsPayload(args.input);
+    return planApply({
+      jobs,
+      evaluation: args.evaluation || fileEval,
+      minScore: args.minScore ?? null,
+      limit: args.limit ?? 10,
+      env,
+    });
+  },
+
+  async boss_apply_run(args, ctx) {
+    const env = envOf(ctx);
+    if (!args.input) throw new Error('input 不能为空');
+    const { jobs, evaluation: fileEval } = readJobsPayload(args.input);
+    const filteredJobs = Array.isArray(args.ids) && args.ids.length
+      ? jobs.filter((j) => args.ids.includes(j.id))
+      : jobs;
+    const plan = planApply({
+      jobs: filteredJobs,
+      evaluation: args.evaluation || fileEval,
+      greetings: args.greetings || {},
+      minScore: args.minScore ?? null,
+      limit: args.limit ?? 10,
+      env,
+    });
+    if (args.confirm !== true) {
+      return {
+        dryRun: true,
+        message: '未传入 confirm=true，仅返回预演计划，未点击任何按钮。请将清单给用户确认后再以 confirm=true 调用。',
+        ...plan,
+      };
+    }
+    if (!plan.selected.length) {
+      return { dryRun: false, greetedCount: 0, totalAttempted: 0, aborted: false, ...plan };
+    }
+    const chromePath = args.chrome || requireChrome(ctx);
+    const session = await openSession({ chromePath, env });
+    try {
+      const cookies = await readCookies(session.port);
+      if (!hasLoginCookie(cookies)) throw new Error('未检测到登录态：先调用 boss_login 完成登录');
+      return await executeApply({ cdp: session.cdp, candidates: plan.selected, env });
+    } finally {
+      session.cdp.close();
+    }
+  },
+
+  async boss_chat_inbox(args, ctx) {
+    const env = envOf(ctx);
+    const chromePath = args.chrome || requireChrome(ctx);
+    const session = await openSession({ chromePath, env, url: 'https://www.zhipin.com/web/geek/chat' });
+    try {
+      const cookies = await readCookies(session.port);
+      if (!hasLoginCookie(cookies)) throw new Error('未检测到登录态：先调用 boss_login 完成登录');
+      return await fetchInbox({
+        cdp: session.cdp,
+        unreadOnly: args.unreadOnly === true,
+        limit: args.limit ?? 20,
+        env,
+      });
+    } finally {
+      session.cdp.close();
+    }
+  },
+
+  async boss_chat_thread(args, ctx) {
+    const env = envOf(ctx);
+    const chromePath = args.chrome || requireChrome(ctx);
+    const session = await openSession({ chromePath, env, url: 'https://www.zhipin.com/web/geek/chat' });
+    try {
+      const cookies = await readCookies(session.port);
+      if (!hasLoginCookie(cookies)) throw new Error('未检测到登录态：先调用 boss_login 完成登录');
+      return await readThread({
+        cdp: session.cdp,
+        bossName: args.bossName || '',
+        company: args.company || '',
+        index: args.index ?? null,
+      });
+    } finally {
+      session.cdp.close();
+    }
+  },
+
+  async boss_chat_reply(args, ctx) {
+    const env = envOf(ctx);
+    const chromePath = args.chrome || requireChrome(ctx);
+    const session = await openSession({ chromePath, env, url: 'https://www.zhipin.com/web/geek/chat' });
+    try {
+      const cookies = await readCookies(session.port);
+      if (!hasLoginCookie(cookies)) throw new Error('未检测到登录态：先调用 boss_login 完成登录');
+      return await sendChatReply({
+        cdp: session.cdp,
+        bossName: args.bossName || '',
+        company: args.company || '',
+        index: args.index ?? null,
+        text: args.text || '',
+        confirm: args.confirm === true,
+        confirmHandoff: args.confirmHandoff === true,
+        env,
+      });
+    } finally {
+      session.cdp.close();
+    }
   },
 };
 

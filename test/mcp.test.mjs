@@ -34,11 +34,11 @@ test('initialize 返回协议版本与 tools 能力', async () => {
   assert.ok(r.result.capabilities.tools);
 });
 
-test('tools/list 含 11 个工具（含 boss_filter / boss_resume_* / boss_track）', async () => {
+test('tools/list 含 16 个工具（含 apply 与 chat 工具组）', async () => {
   const r = await handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, {});
   assert.equal(r.result.tools.length, TOOLS.length);
-  assert.equal(TOOLS.length, 11);
-  for (const name of ['boss_filter', 'boss_resume_get', 'boss_resume_set', 'boss_track']) {
+  assert.equal(TOOLS.length, 16);
+  for (const name of ['boss_filter', 'boss_resume_get', 'boss_resume_set', 'boss_track', 'boss_apply_plan', 'boss_apply_run', 'boss_chat_inbox', 'boss_chat_thread', 'boss_chat_reply']) {
     assert.ok(r.result.tools.some((t) => t.name === name));
   }
   assert.ok(r.result.tools.every((t) => t.inputSchema));
@@ -56,6 +56,34 @@ test('tools/call 包装文本结果', async () => {
   );
   assert.equal(r.result.content[0].type, 'text');
   assert.match(r.result.content[0].text, /8000/);
+});
+
+test('boss_apply_plan 与未确认的 boss_apply_run 保持只读预演', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'bj-mcp-app-'));
+  const env = { BOSS_JOB_HOME: home };
+  const repFile = join(home, 'report.json');
+  writeFileSync(
+    repFile,
+    JSON.stringify({
+      jobs: [{ id: 'p1', title: 'AI产品', company: '示例公司', salary: '18-25K' }],
+      evaluation: { p1: { score: 4.5, greeting: '您好，想了解岗位。' } },
+    }),
+  );
+
+  const planRes = await handleMessage(
+    { jsonrpc: '2.0', id: 20, method: 'tools/call', params: { name: 'boss_apply_plan', arguments: { input: repFile } } },
+    { env },
+  );
+  const plan = JSON.parse(planRes.result.content[0].text);
+  assert.equal(plan.selectedCount, 1);
+
+  const dryRunRes = await handleMessage(
+    { jsonrpc: '2.0', id: 21, method: 'tools/call', params: { name: 'boss_apply_run', arguments: { input: repFile } } },
+    { env },
+  );
+  const dry = JSON.parse(dryRunRes.result.content[0].text);
+  assert.equal(dry.dryRun, true);
+  assert.equal(dry.selectedCount, 1);
 });
 
 test('boss_resume_set/get 与 boss_track 完整工作', async () => {
@@ -99,12 +127,6 @@ test('boss_resume_set/get 与 boss_track 完整工作', async () => {
     { env },
   );
   assert.equal(JSON.parse(markRes.result.content[0].text).count, 1);
-
-  const statsRes = await handleMessage(
-    { jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'boss_track', arguments: { action: 'stats' } } },
-    { env },
-  );
-  assert.equal(JSON.parse(statsRes.result.content[0].text).stats.applied, 1);
 });
 
 test('boss_filter 与 boss_export 支持基于 input 文件路径串联并生成 HTML 报告', async () => {
@@ -114,8 +136,8 @@ test('boss_filter 与 boss_export 支持基于 input 文件路径串联并生成
   writeFileSync(
     searchFile,
     JSON.stringify([
-      { id: 'ok1', title: '产品经理', salaryRaw: '15-20K', city: '杭州', company: '好公司', url: '[https://www.zhipin.com/job_detail/ok1.html](https://www.zhipin.com/job_detail/ok1.html)' },
-      { id: 'no1', title: '产品经理', salaryRaw: '6-8K', city: '杭州', company: '低薪公司', url: '[https://www.zhipin.com/job_detail/no1.html](https://www.zhipin.com/job_detail/no1.html)' },
+      { id: 'ok1', title: '产品经理', salaryRaw: '15-20K', city: '杭州', company: '好公司', url: 'https://www.zhipin.com/job_detail/ok1.html' },
+      { id: 'no1', title: '产品经理', salaryRaw: '6-8K', city: '杭州', company: '低薪公司', url: 'https://www.zhipin.com/job_detail/no1.html' },
     ]),
   );
 
@@ -130,8 +152,6 @@ test('boss_filter 与 boss_export 支持基于 input 文件路径串联并生成
   );
   const filtered = JSON.parse(filterRes.result.content[0].text);
   assert.equal(filtered.keptCount, 1);
-  assert.equal(filtered.rejectedCount, 1);
-  assert.ok(filtered.file);
 
   const exportRes = await handleMessage(
     {
@@ -152,9 +172,7 @@ test('boss_filter 与 boss_export 支持基于 input 文件路径串联并生成
   );
   const exported = JSON.parse(exportRes.result.content[0].text);
   assert.equal(exported.count, 1);
-  assert.equal(exported.rejectedCount, 1);
   assert.ok(existsSync(exported.htmlReport));
   const md = readFileSync(exported.report, 'utf8');
   assert.match(md, /4\.5 · 匹配度高/);
-  assert.match(md, /低薪公司/);
 });

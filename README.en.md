@@ -7,30 +7,23 @@
 
 > [中文文档](README.md) · The npm package & DSH bundle identifier remains `dsh-boss-job` for seamless backwards compatibility.
 
-An open-source AI job-screening, resume-matching, and market-probing agent for **Boss直聘 (Boss Zhipin)** — works out of the box with **Claude Code, Cursor, Codex, DSH**, or standalone via CLI.
+An end-to-end open-source AI job-hunting agent for **Boss直聘 (Boss Zhipin)** — works out of the box with **Claude Code, Cursor, Codex, DSH**, or standalone via CLI.
 
-> 🎥 *Demo GIF coming soon (preference & resume setup → real browser collection → resume-aware scoring → interactive offline HTML shortlist with one-click greeting copy)*
+- **Market-backed career diagnosis (China context)**: 4-persona triage + built-in China job-market knowledge base + live Boss Zhipin market probing (`marketSummary`).
+- **Screening, resume matching & interactive HTML report**: Preference interview + local `resume.md` / `qa.json` → real Chrome/Edge daily incremental collection → hard filters, resume-aware scoring & tailored greetings → offline single-file `report.html`.
+- **Safeguarded auto-greeting & AI-assisted recruiter chat (opt-in)**: Dry-run preview by default; explicit confirmation required; daily caps, 8–15s randomized delays, deduplication, CAPTCHA circuit breaker, and **code-enforced human handoff** for interview scheduling, salary negotiation, personal contact sharing, and rejections.
 
 ```text
 Your AI Host (Claude Code / Cursor / Codex / DSH)
-        │  China market diagnosis / preference interview / resume-aware scoring
-        │  11 MCP tools (file-backed for low token usage) or CLI
+        │  Diagnosis / Interview / Scoring / Confirmed Apply / Recruiter Chat Drafts
+        │  16 MCP tools (file-backed for low token usage) or CLI
         ▼
   boss-job-agent (Node ≥ 20, zero runtime deps, npm: dsh-boss-job)
         ├─ Isolated Chrome / Edge profile (never touches your daily browser)
-        ├─ Native WebSocket CDP → same-origin API for plaintext salaries
-        ├─ Local resume.md / qa.json / tracker.json (daily incremental dedup)
-        └─ Market stats → rate-limited JD fetch → report.html + report.md
+        ├─ Native WebSocket CDP → same-origin APIs (plaintext salaries & inbox)
+        ├─ Local resume.md / qa.json / tracker.json / safety.json
+        └─ Safety gates: dry-run preview + daily caps + randomized delays + human handoff
 ```
-
-## Highlights
-
-- **Multi-host ready**: One zero-dependency core exposing **Skill**, **MCP Server (11 tools)**, and **CLI** for Claude Code, Cursor, Codex, DSH, and any MCP client.
-- **Resume-aware scoring & tailored greetings**: Keep your `resume.md` and `qa.json` strictly on local disk; your AI scores JDs against your actual background, surfaces skill gaps, and drafts tailored recruiter opening messages.
-- **Zero-dependency interactive HTML report**: Double-click `report.html` offline to filter, search, sort by score/salary/recruiter activity, expand JDs, **one-click copy greeting drafts**, and mark jobs as applied/ignored with JSON status export.
-- **Daily incremental deduplication (`--only-new` / `onlyNew`)**: Persists seen and applied jobs in `tracker.json` so daily runs only surface newly posted openings.
-- **Market-backed career diagnosis (China context)**: Built-in China job-market knowledge base + deterministic `marketSummary` stats to compare candidate directions using real Boss Zhipin listings.
-- **Zero runtime dependencies**: Pure Node.js ESM (≥ 20), Chrome & Microsoft Edge support, no Playwright/Puppeteer, no extra LLM API key.
 
 ## Quick Start
 
@@ -48,7 +41,7 @@ npx dsh-boss-job setup --host cursor   # or --host codex
 dsh plugin --profile desktop add dsh-boss-job
 ```
 
-Standalone CLI workflow:
+Standalone CLI:
 
 ```bash
 npx dsh-boss-job doctor
@@ -59,24 +52,26 @@ npx dsh-boss-job market --input <search.json>
 npx dsh-boss-job filter --input <search.json>
 npx dsh-boss-job detail --input <filtered.json> --limit 15
 npx dsh-boss-job export --input <details.json> --evaluation <eval.json>
-npx dsh-boss-job track --status applied --ids <id1,id2>
+npx dsh-boss-job apply --input <report.json> --limit 10           # dry-run preview
+npx dsh-boss-job apply --input <report.json> --limit 10 --confirm # confirmed greeting
+npx dsh-boss-job chat inbox --unread-only
+npx dsh-boss-job safety
 ```
 
-## MCP Tools (11)
+## MCP Tools (16)
 
-`boss_doctor` · `boss_login` · `boss_search` · `boss_filter` · `boss_detail` · `boss_prefs_get` · `boss_prefs_set` · `boss_resume_get` · `boss_resume_set` · `boss_track` · `boss_export`
+- **Environment & Auth**: `boss_doctor` · `boss_login`
+- **Preferences & Resume**: `boss_prefs_get` · `boss_prefs_set` · `boss_resume_get` · `boss_resume_set`
+- **Collection & Filtering**: `boss_search` · `boss_filter` · `boss_detail`
+- **Tracking & Reports**: `boss_track` · `boss_export`
+- **Safeguarded Apply**: `boss_apply_plan` · `boss_apply_run`
+- **Recruiter Chat Assist**: `boss_chat_inbox` · `boss_chat_thread` · `boss_chat_reply`
 
-## Privacy & Compliance
+## Privacy, Safety & Compliance
 
-- All runtime data (resume, Q&A baseline, tracker, reports, browser profile) stays locally under `~/.dsh-boss-job/` (override via `BOSS_JOB_HOME`). No cloud upload, no telemetry.
-- Current release is strictly read-only, rate-limited (2.5–4.5s), and halts on security challenges. Please respect Boss Zhipin's Terms of Service.
-
-## Roadmap
-
-- [x] **v0.6.0**: Chrome & Edge support, CLI/MCP parity fixes, new `boss_filter` tool, file-backed low-token MCP pipeline
-- [x] **v0.6.5**: Enhanced China job-market career diagnosis + `market` stats engine backed by live Boss Zhipin data
-- [x] **v0.7.0**: Local resume/Q&A baseline, resume-aware scoring & tailored greetings, zero-dependency interactive HTML report, daily incremental deduplication & status tracking
-- [ ] **v0.8.0**: Safeguarded auto-greeting & AI-assisted recruiter chat (daily caps, randomized delays, human handoff for interviews/salary, CAPTCHA circuit breaker)
+- All runtime data stays locally under `~/.dsh-boss-job/` (override via `BOSS_JOB_HOME`). No cloud upload, no telemetry.
+- Read-only by default. Greeting and chat replies require explicit confirmation (`--confirm` / `confirm: true`) and enforce daily caps, randomized delays, CAPTCHA circuit breakers, and mandatory human handoff for sensitive recruiter topics.
+- For personal job-search assistance only. Please respect Boss Zhipin's Terms of Service.
 
 ## Development
 

@@ -69,9 +69,15 @@ export function mapApiJob(raw) {
     ...(Array.isArray(raw.jobLabels) ? raw.jobLabels : []),
     ...(Array.isArray(raw.skills) ? raw.skills : []),
   ].filter((x) => typeof x === 'string' && x.trim());
+  const securityId = typeof raw.securityId === 'string' ? raw.securityId.trim() : '';
+  const lid = typeof raw.lid === 'string' ? raw.lid.trim() : '';
+  const bossId = typeof raw.encryptBossId === 'string' ? raw.encryptBossId.trim() : '';
   return {
     id,
     url: `https://www.zhipin.com/job_detail/${id}.html`,
+    securityId,
+    lid,
+    bossId,
     title: (raw.jobName || '').trim(),
     salaryRaw: (raw.salaryDesc || '').trim(),
     salaryReliable: true,

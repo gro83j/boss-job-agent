@@ -11,9 +11,12 @@ test('buildApiUrl 带 scene=1 与分页参数', () => {
   assert.equal(u.searchParams.get('scene'), '1');
 });
 
-test('mapApiJob 映射明文薪资与公司/区域/标签', () => {
+test('mapApiJob 映射明文薪资、securityId/lid/bossId 与公司/区域/标签', () => {
   const job = mapApiJob({
     encryptJobId: 'abc123',
+    encryptBossId: 'boss999',
+    securityId: 'sec_token_xyz',
+    lid: 'lid_12345',
     jobName: '示例岗位',
     salaryDesc: '8-10K',
     cityName: '示例市',
@@ -27,6 +30,9 @@ test('mapApiJob 映射明文薪资与公司/区域/标签', () => {
     jobValidStatus: 1,
   });
   assert.equal(job.id, 'abc123');
+  assert.equal(job.bossId, 'boss999');
+  assert.equal(job.securityId, 'sec_token_xyz');
+  assert.equal(job.lid, 'lid_12345');
   assert.equal(job.url, 'https://www.zhipin.com/job_detail/abc123.html');
   assert.equal(job.salaryRaw, '8-10K');
   assert.equal(job.salaryReliable, true);

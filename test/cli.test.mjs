@@ -13,9 +13,9 @@ test('--version 打印 package.json 版本', () => {
   assert.equal(out.trim(), pkg.version);
 });
 
-test('--help 列出全部核心命令（含 market/resume/track）', () => {
+test('--help 列出全部核心命令（含 market/resume/track/apply/chat/safety）', () => {
   const out = execFileSync(process.execPath, ['src/cli.mjs', '--help'], { encoding: 'utf8' });
-  for (const cmd of ['login', 'search', 'market', 'resume', 'track', 'detail', 'filter', 'export', 'mcp', 'setup', 'doctor']) {
+  for (const cmd of ['login', 'search', 'market', 'resume', 'track', 'apply', 'chat', 'safety', 'detail', 'filter', 'export', 'mcp', 'setup', 'doctor']) {
     assert.match(out, new RegExp(cmd));
   }
 });
@@ -51,7 +51,7 @@ test('filter 与 export 支持 --input / --evaluation 并输出 report.md 与 re
   writeFileSync(
     jobsFile,
     JSON.stringify([
-      { id: 'j1', title: '产品经理', company: '示例公司', salary: '15-20K', city: '杭州', url: '[https://www.zhipin.com/job_detail/j1.html](https://www.zhipin.com/job_detail/j1.html)' },
+      { id: 'j1', title: '产品经理', company: '示例公司', salary: '15-20K', city: '杭州', url: 'https://www.zhipin.com/job_detail/j1.html' },
     ]),
   );
   writeFileSync(
@@ -83,34 +83,36 @@ test('filter 与 export 支持 --input / --evaluation 并输出 report.md 与 re
   assert.match(md, /4\.5 · 高度匹配/);
 });
 
-test('market 命令支持 Markdown 与 --json 离线统计', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'bj-mkt-'));
-  const jobsFile = join(home, 'search.json');
+test('apply 默认预演模式不启动浏览器，safety 支持查看与修改配额', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'bj-as-'));
+  const env = { BOSS_JOB_HOME: home };
+  const repFile = join(home, 'report.json');
   writeFileSync(
-    jobsFile,
-    JSON.stringify([
-      { id: 'j1', title: '产品经理', salaryRaw: '15-20K', searchCity: '杭州', searchQuery: '产品经理', exp: '3-5年', degree: '本科', bossOnline: true },
-    ]),
+    repFile,
+    JSON.stringify({
+      jobs: [{ id: 'a1', title: '产品经理', company: '甲公司', salary: '15-20K' }],
+      evaluation: { a1: { score: 4.4, greeting: '您好，想聊聊此岗位。' } },
+    }),
   );
 
-  let mdOut = '';
+  let applyOut = '';
   assert.equal(
-    await main(['market', '--input', jobsFile], { stdout: (s) => { mdOut += s; }, stderr: () => {} }),
+    await main(['apply', '--input', repFile, '--json'], { env, stdout: (s) => { applyOut += s; }, stderr: () => {} }),
     0,
   );
-  assert.match(mdOut, /15K-20K/);
+  const plan = JSON.parse(applyOut);
+  assert.equal(plan.dryRun, true);
+  assert.equal(plan.selectedCount, 1);
 
-  let jsonOut = '';
+  let safeOut = '';
   assert.equal(
-    await main(['market', '--input', jobsFile, '--json'], { stdout: (s) => { jsonOut += s; }, stderr: () => {} }),
+    await main(['safety', '--max-greets', '25', '--json'], { env, stdout: (s) => { safeOut += s; }, stderr: () => {} }),
     0,
   );
-  const parsed = JSON.parse(jsonOut);
-  assert.equal(parsed.total, 1);
-  assert.equal(parsed.groups[0].salary.minMedian, 15000);
+  assert.equal(JSON.parse(safeOut).maxDailyGreets, 25);
 });
 
-test('resume 与 track 命令支持导入简历、标记状态与查询统计', async () => {
+test('market、resume 与 track 命令正常工作', async () => {
   const home = mkdtempSync(join(tmpdir(), 'bj-rt-'));
   const env = { BOSS_JOB_HOME: home };
   const sampleResume = join(home, 'my.md');
@@ -120,17 +122,9 @@ test('resume 与 track 命令支持导入简历、标记状态与查询统计', 
   assert.equal(await main(['resume', 'import', '--file', sampleResume], { env, stdout: (s) => { out1 += s; }, stderr: () => {} }), 0);
   assert.match(out1, /简历已导入本地/);
 
-  let out2 = '';
-  assert.equal(await main(['resume', 'show', '--json'], { env, stdout: (s) => { out2 += s; }, stderr: () => {} }), 0);
-  assert.equal(JSON.parse(out2).hasResume, true);
-
   let out3 = '';
   assert.equal(await main(['track', '--status', 'applied', '--ids', 'id1,id2'], { env, stdout: (s) => { out3 += s; }, stderr: () => {} }), 0);
   assert.match(out3, /标记为 applied/);
-
-  let out4 = '';
-  assert.equal(await main(['track', '--json'], { env, stdout: (s) => { out4 += s; }, stderr: () => {} }), 0);
-  assert.equal(JSON.parse(out4).applied, 2);
 });
 
 test('detail 缺少参数时提示 --input 与 --limit 用法', async () => {

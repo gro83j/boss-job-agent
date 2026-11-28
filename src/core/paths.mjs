@@ -24,6 +24,16 @@ export function reportsDir(ts, env = process.env) {
   return join(dataDir(env), 'reports', ts);
 }
 
+/** One directory per chat inbox snapshot: chats/<timestamp>/inbox.json. */
+export function chatsDir(ts, env = process.env) {
+  return join(dataDir(env), 'chats', ts);
+}
+
+/** Append-only audit log of replies sent via chat reply. */
+export function replyLogFile(env = process.env) {
+  return join(dataDir(env), 'chats', 'reply-log.jsonl');
+}
+
 /** User preferences produced by the interview flow. */
 export function prefsFile(env = process.env) {
   return join(dataDir(env), 'preferences.json');
@@ -42,6 +52,11 @@ export function qaFile(env = process.env) {
 /** Persistent job tracker for daily incremental deduplication and application status. */
 export function trackerFile(env = process.env) {
   return join(dataDir(env), 'tracker.json');
+}
+
+/** Daily rate-limit counters and safety fuse configuration. */
+export function safetyFile(env = process.env) {
+  return join(dataDir(env), 'safety.json');
 }
 
 /** Browser PID / CDP endpoint / profile path for the live instance. */

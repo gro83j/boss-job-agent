@@ -16,6 +16,9 @@ import { applyFilters } from './core/filter.mjs';
 import { formatMarketSummary, summarizeMarket } from './core/market.mjs';
 import { loadCandidateProfile, saveResume } from './core/resume.mjs';
 import { getTrackerStats, importStatuses, listTrackedJobs, loadTracker, markJobStatus, recordSeen } from './core/tracker.mjs';
+import { getDailyUsage, updateSafetyConfig } from './core/safety.mjs';
+import { executeApply, planApply } from './core/apply.mjs';
+import { fetchInbox, readThread, sendChatReply } from './core/chat.mjs';
 import { exportReport } from './core/report.mjs';
 import { claudeMcpAddCommand, installSkill, mcpConfigSnippet } from './core/setup.mjs';
 import { startStdio } from './mcp.mjs';
@@ -79,6 +82,14 @@ export function readJobs(file) {
   if (Array.isArray(parsed.kept)) return parsed.kept;
   if (Array.isArray(parsed.jobs)) return parsed.jobs;
   throw new Error(`无法从 ${file} 读出职位数组`);
+}
+
+function readJobsAndEval(file) {
+  const parsed = JSON.parse(readFileSync(file, 'utf8'));
+  if (Array.isArray(parsed)) return { jobs: parsed, evaluation: {} };
+  const jobs = Array.isArray(parsed.kept) ? parsed.kept : Array.isArray(parsed.jobs) ? parsed.jobs : [];
+  const evaluation = parsed.evaluation && typeof parsed.evaluation === 'object' ? parsed.evaluation : {};
+  return { jobs, evaluation };
 }
 
 const MISSING_BROWSER_HINT =
@@ -158,7 +169,7 @@ export const COMMANDS = {
         io.stderr(MISSING_BROWSER_HINT);
         return 2;
       }
-      const session = await openSession({ chromePath, env: io.env, url: '[https://www.zhipin.com/web/geek/jobs](https://www.zhipin.com/web/geek/jobs)' });
+      const session = await openSession({ chromePath, env: io.env, url: 'https://www.zhipin.com/web/geek/jobs' });
       try {
         const cookies = await readCookies(session.port);
         if (!hasLoginCookie(cookies)) {
@@ -267,7 +278,7 @@ export const COMMANDS = {
         io.stdout(JSON.stringify(profile, null, 2) + '\n');
         return 0;
       }
-      io.stdout(`本地简历：${profile.hasResume ? `已配置（${profile.resumeChars} 字，${profile.resumeFile}）` : `未配置（可用 resume import --file <path> 导入）`}\n`);
+      io.stdout(`本地简历：${profile.hasResume ? `已配置（${profile.resumeChars} 字，${profile.resumeFile}）` : '未配置（可用 resume import --file <path> 导入）'}\n`);
       io.stdout(`问答底稿：${profile.hasQa ? profile.qaFile : '未配置（可在 AI 访谈中通过 boss_resume_set 写入）'}\n`);
       return 0;
     },
@@ -322,6 +333,177 @@ export const COMMANDS = {
       io.stdout(
         `岗位追踪统计：总计 ${stats.total} | 已看(seen) ${stats.seen} | 已投(applied) ${stats.applied} | 约面(interview) ${stats.interview} | 忽略(ignored) ${stats.ignored}\n`,
       );
+      return 0;
+    },
+  },
+  apply: {
+    describe: '可控自动打招呼投递（默认预演不发送；加 --confirm 才实际执行，含每日上限与熔断）',
+    run: async (args, io) => {
+      const flags = parseFlags(args);
+      const inputFile = flags.input || flags.in;
+      if (!inputFile) {
+        io.stderr('用法：dsh-boss-job apply --input <report.json|details.json> [--evaluation <eval.json>] [--limit 10] [--min-score 3.5] [--confirm] [--json]\n');
+        return 1;
+      }
+      const loaded = readJobsAndEval(String(inputFile));
+      const evalFile = flags.evaluation || flags.eval;
+      const evaluation = evalFile ? JSON.parse(readFileSync(String(evalFile), 'utf8')) : loaded.evaluation;
+      const plan = planApply({
+        jobs: loaded.jobs,
+        evaluation,
+        minScore: flags['min-score'] !== undefined ? Number(flags['min-score']) : null,
+        limit: flags.limit !== undefined ? Number(flags.limit) : 10,
+        env: io.env,
+      });
+
+      if (!flags.confirm) {
+        if (flags.json) {
+          io.stdout(JSON.stringify({ dryRun: true, ...plan }, null, 2) + '\n');
+          return 0;
+        }
+        io.stdout(`【预演模式】今日打招呼已用 ${plan.quota.greets}/${plan.quota.maxDailyGreets}，本次待投 ${plan.selectedCount} 个（跳过 ${plan.skippedCount} 个）：\n`);
+        for (const item of plan.selected) {
+          io.stdout(`- ${item.title} @ ${item.company}（${item.salary || '未知'}，评分 ${item.score ?? '-'}）${item.greeting ? ' [含定制开场白]' : ''}\n`);
+        }
+        io.stdout('\n确认无误后追加 --confirm 执行实际打招呼（每条间隔 8–15 秒，遇风控自动停止）。\n');
+        return 0;
+      }
+
+      if (!plan.selected.length) {
+        io.stdout('没有可执行的候选岗位（已全部跳过或达到今日配额）。\n');
+        return 0;
+      }
+
+      const chromePath = flags.chrome || findChrome({ env: io.env });
+      if (!chromePath) {
+        io.stderr(MISSING_BROWSER_HINT);
+        return 2;
+      }
+      const session = await openSession({ chromePath, env: io.env });
+      try {
+        const cookies = await readCookies(session.port);
+        if (!hasLoginCookie(cookies)) {
+          io.stderr('未检测到登录态，请先运行 `dsh-boss-job login`。\n');
+          return 3;
+        }
+        const res = await executeApply({
+          cdp: session.cdp,
+          candidates: plan.selected,
+          env: io.env,
+          onProgress: (p) => io.stderr(`[apply] (${p.index}/${p.total}) ${p.id} -> ${p.status}\n`),
+        });
+        for (const w of res.warnings) io.stderr(`[warn] ${w}\n`);
+        if (flags.json) {
+          io.stdout(JSON.stringify(res, null, 2) + '\n');
+        } else {
+          io.stdout(`完成打招呼 ${res.greetedCount} 个（共尝试 ${res.totalAttempted} 个），今日配额剩余 ${res.quota.remainingGreets}。${res.aborted ? ` 已熔断：${res.abortReason}` : ''}\n`);
+        }
+        return res.aborted ? 5 : 0;
+      } finally {
+        session.cdp.close();
+      }
+    },
+  },
+  chat: {
+    describe: '读取 Boss 聊天收件箱、会话记录或发送安全受控回复（子命令：inbox / read / reply）',
+    run: async (args, io) => {
+      const sub = args[0] && !args[0].startsWith('--') ? args[0] : 'inbox';
+      const flags = parseFlags(args.slice(args[0] && !args[0].startsWith('--') ? 1 : 0));
+      const chromePath = flags.chrome || findChrome({ env: io.env });
+      if (!chromePath) {
+        io.stderr(MISSING_BROWSER_HINT);
+        return 2;
+      }
+      const session = await openSession({ chromePath, env: io.env, url: 'https://www.zhipin.com/web/geek/chat' });
+      try {
+        const cookies = await readCookies(session.port);
+        if (!hasLoginCookie(cookies)) {
+          io.stderr('未检测到登录态，请先运行 `dsh-boss-job login`。\n');
+          return 3;
+        }
+        if (sub === 'inbox') {
+          const res = await fetchInbox({
+            cdp: session.cdp,
+            unreadOnly: Boolean(flags['unread-only'] || flags.unreadOnly),
+            limit: flags.limit ? Number(flags.limit) : 20,
+            env: io.env,
+          });
+          if (flags.json) {
+            io.stdout(JSON.stringify(res, null, 2) + '\n');
+            return 0;
+          }
+          io.stdout(`收件箱共 ${res.count} 条会话（需真人接管 ${res.needsHumanCount} 条），已保存 ${res.file}\n`);
+          for (const it of res.items) {
+            const flag = it.triage.needsHuman ? `[需人工:${it.triage.category}]` : `[${it.triage.category}]`;
+            io.stdout(`#${it.index} ${flag} ${it.bossName} @ ${it.company}（未读 ${it.unreadCount}）：${it.lastMsg.slice(0, 60)}\n`);
+          }
+          return 0;
+        }
+        if (sub === 'read') {
+          const res = await readThread({
+            cdp: session.cdp,
+            bossName: flags.name ? String(flags.name) : '',
+            company: flags.company ? String(flags.company) : '',
+            index: flags.index !== undefined ? Number(flags.index) : null,
+          });
+          if (flags.json) {
+            io.stdout(JSON.stringify(res, null, 2) + '\n');
+            return 0;
+          }
+          io.stdout(`会话：${res.matchedPreview}\n分流判定：${res.triage.needsHuman ? '需人工接管' : '可 AI 辅助'}（${res.triage.reason}）\n`);
+          for (const m of res.messages) {
+            io.stdout(`[${m.sender}] ${m.text}\n`);
+          }
+          return 0;
+        }
+        if (sub === 'reply') {
+          if (!flags.text) {
+            io.stderr('用法：dsh-boss-job chat reply --name <HR名> [--company <公司>] --text <内容> [--confirm] [--confirm-handoff]\n');
+            return 1;
+          }
+          const res = await sendChatReply({
+            cdp: session.cdp,
+            bossName: flags.name ? String(flags.name) : '',
+            company: flags.company ? String(flags.company) : '',
+            index: flags.index !== undefined ? Number(flags.index) : null,
+            text: String(flags.text),
+            confirm: Boolean(flags.confirm),
+            confirmHandoff: Boolean(flags['confirm-handoff'] || flags.confirmHandoff),
+            env: io.env,
+          });
+          if (flags.json) {
+            io.stdout(JSON.stringify(res, null, 2) + '\n');
+          } else {
+            io.stdout(`${res.sent ? '已发送回复' : (res.message || res.reason || '未发送')}\n`);
+          }
+          return res.aborted ? 5 : 0;
+        }
+        io.stderr(`未知 chat 子命令：${sub}（可选 inbox / read / reply）\n`);
+        return 1;
+      } finally {
+        session.cdp.close();
+      }
+    },
+  },
+  safety: {
+    describe: '查看或调整每日安全配额（--max-greets / --max-replies / --min-score）',
+    run: async (args, io) => {
+      const flags = parseFlags(args);
+      const patch = {};
+      if (flags['max-greets'] !== undefined) patch.maxDailyGreets = Number(flags['max-greets']);
+      if (flags['max-replies'] !== undefined) patch.maxDailyReplies = Number(flags['max-replies']);
+      if (flags['min-score'] !== undefined) patch.minScore = Number(flags['min-score']);
+      if (Object.keys(patch).length) {
+        updateSafetyConfig(patch, io.env);
+      }
+      const usage = getDailyUsage(io.env);
+      if (flags.json) {
+        io.stdout(JSON.stringify(usage, null, 2) + '\n');
+      } else {
+        io.stdout(
+          `今日安全配额（${usage.day}）：\n  打招呼：${usage.greets}/${usage.maxDailyGreets}（剩余 ${usage.remainingGreets}）\n  HR回复：${usage.replies}/${usage.maxDailyReplies}（剩余 ${usage.remainingReplies}）\n  默认最低投递分：${usage.minScore}\n`,
+        );
+      }
       return 0;
     },
   },
@@ -535,7 +717,7 @@ export const COMMANDS = {
 export function helpText() {
   const width = Math.max(...Object.keys(COMMANDS).map((k) => k.length));
   const lines = [
-    'boss-job-agent (dsh-boss-job) — AI 辅助的 Boss 直聘筛岗、简历匹配与行情摸底工具',
+    'boss-job-agent (dsh-boss-job) — AI 辅助的 Boss 直聘筛岗、可控投递与 HR 沟通工具',
     '',
     '用法：dsh-boss-job <command> [options]',
     '',
@@ -545,11 +727,10 @@ export function helpText() {
     '示例：dsh-boss-job setup --host claude && dsh-boss-job login',
     '      dsh-boss-job resume import --file my-resume.md',
     '      dsh-boss-job search --queries "关键词A,关键词B" --cities "杭州,上海" --only-new',
-    '      dsh-boss-job market --input <search.json>',
-    '      dsh-boss-job filter --input <search.json>',
-    '      dsh-boss-job detail --input <filtered.json> --limit 15',
-    '      dsh-boss-job export --input <details.json> --evaluation <eval.json>',
-    '      dsh-boss-job track --status applied --ids <id1,id2>',
+    '      dsh-boss-job apply --input <report.json> --limit 10           # 预演',
+    '      dsh-boss-job apply --input <report.json> --limit 10 --confirm # 确认投递',
+    '      dsh-boss-job chat inbox --unread-only',
+    '      dsh-boss-job safety',
   ];
   return lines.join('\n') + '\n';
 }
