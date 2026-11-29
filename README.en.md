@@ -5,25 +5,15 @@
 [![license](https://img.shields.io/npm/l/dsh-boss-job.svg)](LICENSE)
 [![M8ven Live](https://m8ven.ai/badge/mcp/gro83j-dsh-boss-job-k7gna2)](https://m8ven.ai/mcp/gro83j/dsh-boss-job)
 
-> [中文文档](README.md) · The npm package & DSH bundle identifier remains `dsh-boss-job` for seamless backwards compatibility.
+> [中文文档](README.md) · [CHANGELOG](CHANGELOG.md) · The npm package & DSH bundle identifier remains `dsh-boss-job` for seamless backwards compatibility.
 
 An end-to-end open-source AI job-hunting agent for **Boss直聘 (Boss Zhipin)** — works out of the box with **Claude Code, Cursor, Codex, DSH**, or standalone via CLI.
+
+![boss-job-agent architecture and workflow](assets/workflow.svg)
 
 - **Market-backed career diagnosis (China context)**: 4-persona triage + built-in China job-market knowledge base + live Boss Zhipin market probing (`marketSummary`).
 - **Screening, resume matching & interactive HTML report**: Preference interview + local `resume.md` / `qa.json` → real Chrome/Edge daily incremental collection → hard filters, resume-aware scoring & tailored greetings → offline single-file `report.html`.
 - **Safeguarded auto-greeting & AI-assisted recruiter chat (opt-in)**: Dry-run preview by default; explicit confirmation required; daily caps, 8–15s randomized delays, deduplication, CAPTCHA circuit breaker, and **code-enforced human handoff** for interview scheduling, salary negotiation, personal contact sharing, and rejections.
-
-```text
-Your AI Host (Claude Code / Cursor / Codex / DSH)
-        │  Diagnosis / Interview / Scoring / Confirmed Apply / Recruiter Chat Drafts
-        │  16 MCP tools (file-backed for low token usage) or CLI
-        ▼
-  boss-job-agent (Node ≥ 20, zero runtime deps, npm: dsh-boss-job)
-        ├─ Isolated Chrome / Edge profile (never touches your daily browser)
-        ├─ Native WebSocket CDP → same-origin APIs (plaintext salaries & inbox)
-        ├─ Local resume.md / qa.json / tracker.json / safety.json
-        └─ Safety gates: dry-run preview + daily caps + randomized delays + human handoff
-```
 
 ## Quick Start
 

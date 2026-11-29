@@ -1,31 +1,19 @@
 # boss-job-agent
 
-[![CI](https://github.com/gro83j/boss-job-agent/actions/workflows/ci.yml/badge.svg)]([https://github.com/gro83j/boss-job-agent/actions/workflows/ci.yml](https://github.com/gro83j/boss-job-agent/actions/workflows/ci.yml))
+[![CI](https://github.com/gro83j/boss-job-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/gro83j/boss-job-agent/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/dsh-boss-job.svg)](https://www.npmjs.com/package/dsh-boss-job)
 [![license](https://img.shields.io/npm/l/dsh-boss-job.svg)](LICENSE)
 [![M8ven Live](https://m8ven.ai/badge/mcp/gro83j-dsh-boss-job-k7gna2)](https://m8ven.ai/mcp/gro83j/dsh-boss-job)
 
-> [English README](README.en.md) · npm 包与 DSH 插件名保留为 `dsh-boss-job`（无缝兼容已安装用户与 DSH 插件市场）
+> [English README](README.en.md) · [更新日志 CHANGELOG](CHANGELOG.md) · npm 包与 DSH 插件名保留为 `dsh-boss-job`（无缝兼容已安装用户与 DSH 插件市场）
 
-面向中国求职者的 Boss 直聘全流程开源 AI Agent——原生支持 **Claude Code / Cursor / Codex / DSH**，也可独立作为 CLI 使用：
+面向中国求职者的 Boss 直聘全流程开源 AI Agent——原生支持 **Claude Code / Cursor / Codex / DSH**，也可独立作为 CLI 使用。
+
+![boss-job-agent 架构与五阶段工作流](assets/workflow.svg)
 
 - **求职迷茫先摸底**：内置中国职场常识与避坑知识库，先做 4 类人群处境诊断与渠道校验，再直接抓 Boss 实时岗位出《真实行情对比表》（薪资中位数、经验学历门槛、HR 活跃占比、外包/销售风险信号）。
 - **筛岗 + 简历对齐 + 交互式网页报告**：偏好访谈 + 本地 `resume.md` / `qa.json` → 真实 Chrome/Edge 每日增量采集 → 硬筛 + 简历感知打分 + 定制开场白 → 输出双击可打开的单文件 `report.html`。
 - **可控自动打招呼 + AI 辅助跟 HR 沟通（默认预演，显式开启）**：支持按评分阈值或确认清单批量打招呼，以及读取 Boss 聊天收件箱由 AI 辅助回复；内置**每日上限、8–15 秒随机长间隔、防重复投递、验证码熔断，以及面试/谈薪/隐私强制人工接管**。
-
-> 🎥 *Demo GIF 即将补充（展示：对话定偏好/行情摸底 → 真实浏览器采集 → 交互式 HTML 报告 → 受控批量打招呼与 HR 回复分流）*
-
-```text
-你的 AI 宿主（Claude Code / Cursor / Codex / DSH）
-        │  按 SKILL.md 走处境诊断 / 访谈 / 简历打分 / 投递确认 / HR 回复草拟
-        │  通过 MCP（16 个工具，文件串联省 Token）或 CLI 调度
-        ▼
-  boss-job-agent（Node ≥ 20，零运行时依赖，npm: dsh-boss-job）
-        ├─ 拉起独立 Chrome / Edge Profile（绝不碰日常浏览器）
-        ├─ CDP 复用真实登录态 → 同源接口拿明文薪资与收件箱列表
-        ├─ 本地 resume.md / qa.json / tracker.json / safety.json
-        └─ 安全闸门：预演确认 + 每日配额 + 随机长间隔 + 敏感议题人工接管熔断
-```
 
 ## 核心特性
 
@@ -126,7 +114,7 @@ npx dsh-boss-job safety                                           # 查看/调�
 ## 开发与贡献
 
 ```bash
-npm test                 # node:test 零依赖单元测试
+npm test                 # node:test 零依赖单元测试（91 用例）
 node src/cli.mjs --help
 ```
 

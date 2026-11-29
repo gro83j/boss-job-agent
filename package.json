@@ -1,6 +1,6 @@
 {
   "name": "dsh-boss-job",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "AI-assisted Boss直聘 job screening, resume-matched scoring, HTML shortlist, safeguarded auto-greeting & AI recruiter chat agent: Skill + MCP + CLI for Claude Code, Cursor, Codex & DSH",
   "type": "module",
   "main": "./src/index.mjs",
@@ -26,6 +26,7 @@
     "cordis.patch.yml",
     "README.md",
     "README.en.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "keywords": [
